@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 // Sensor-level S + R merge for the Fuji Super CCD SR (S3 Pro / S5 Pro).
@@ -48,16 +49,28 @@ enum class SrChannelMode {
 };
 
 // Blend formulas for combining S and R photosites in Merged mode.
-// Includes SuperCCD's default smooth highlight handoff plus all 5 classic
-// s7raw SuperCCD SR blending equations.
+// Includes calibrated SuperCCD SR curve modes (linear CFA, lossless DNG-safe)
+// plus all 5 classic s7raw SuperCCD SR blending equations.
 enum class SrBlendFormula {
-    SmoothCurve = 0, // Default calibrated smooth S->R highlight transition
-    S7Simple    = 1, // s7raw simple: V = (1 - m)*Vs + m*Vr^(1/g)
-    S7Type1     = 2, // s7raw type 1: V = (1 - 2m*L^n)*Vs + (8m*L^n)*Vr^(1/g)
-    S7Type2     = 3, // s7raw type 2: V = (1 - m)*Vs + Vr^(1/g)*n
-    S7Easy      = 4, // s7raw easy:   w = clamp(2m*L^n), V = (1-w)*Vs + w*min(1, 2*Vr^(1/g))
-    S7Linear    = 5  // s7raw linear: V = (Vs < m) ? Vs : Vr * 16 * n
+    SmoothCurve       = 0, // Default calibrated smooth S->R highlight transition
+    S7Simple          = 1, // s7raw simple: V = (1 - m)*Vs + m*Vr^(1/g)
+    S7Type1           = 2, // s7raw type 1: V = (1 - 2m*L^n)*Vs + (8m*L^n)*Vr^(1/g)
+    S7Type2           = 3, // s7raw type 2: V = (1 - m)*Vs + Vr^(1/g)*n
+    S7Easy            = 4, // s7raw easy:   w = clamp(2m*L^n), V = (1-w)*Vs + w*min(1, 2*Vr^(1/g))
+    S7Linear          = 5, // s7raw linear: V = (Vs < m) ? Vs : Vr * 16 * n
+    FilmicSoftKnee    = 6, // C2 quintic Hermite S-curve: silky sky/skin highlight roll-off
+    HighlightPriority = 7, // Tight late cosine knee: pure S until near-clip, maximum DR
+    SnrOptimal        = 8  // Inverse-variance Wiener handoff: minimizes R noise at high ISO
 };
+
+inline bool srIsS7RawFormula(SrBlendFormula formula)
+{
+    return formula == SrBlendFormula::S7Simple ||
+           formula == SrBlendFormula::S7Type1 ||
+           formula == SrBlendFormula::S7Type2 ||
+           formula == SrBlendFormula::S7Easy ||
+           formula == SrBlendFormula::S7Linear;
+}
 
 struct SrMergeParams {
     // Which photosite planes participate in the output.
@@ -138,6 +151,30 @@ struct SrMergeStats {
     std::size_t blendedSites = 0;
     std::size_t replacedSites = 0;
 };
+
+struct AutoBlendRecommendation {
+    SrBlendFormula formula = SrBlendFormula::SmoothCurve;
+    double start = 0.88;
+    double width = 0.22;
+    double smoothness = 0.55;
+    double rMixStrength = 1.0;
+
+    double sClippedFraction = 0.0;
+    double sNearClipFraction = 0.0;
+    double rClippedFraction = 0.0;
+    double rHeadroomEv = 0.0;
+    std::string summary;
+};
+
+// Analyzes the measured S and projected R raw planes + ISO and recommends
+// the physically best blend formula and transition parameters for the frame.
+AutoBlendRecommendation recommendAutoBlend(const std::vector<uint16_t> &sCfa,
+                                           const std::vector<float> &projectedR,
+                                           const std::vector<uint8_t> &channels,
+                                           int width,
+                                           int height,
+                                           const SrCalibration &calibration,
+                                           double iso);
 
 // Writes the merged linear CFA (1.0 = nominalWhite). Sites outside the diamond
 // are written as 0.

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <mutex>
 
 namespace superccd {
@@ -280,7 +281,7 @@ double srBlendWeight(double normalizedS, const SrMergeParams &params)
         return 1.0;
     }
 
-    if (params.blendFormula != SrBlendFormula::SmoothCurve) {
+    if (srIsS7RawFormula(params.blendFormula)) {
         const double m = std::clamp(params.s7Mix, 0.0, 1.0);
         const double n = std::clamp(params.s7Power, 0.05, 4.0);
         const double s = std::clamp(normalizedS, 0.0, 1.0);
@@ -293,7 +294,7 @@ double srBlendWeight(double normalizedS, const SrMergeParams &params)
             return std::clamp(2.0 * m * std::pow(s, n), 0.0, 1.0);
         case SrBlendFormula::S7Linear:
             return s < m ? 0.0 : 1.0;
-        case SrBlendFormula::SmoothCurve:
+        default:
             break;
         }
     }
@@ -318,9 +319,19 @@ double srBlendWeight(double normalizedS, const SrMergeParams &params)
         return 0.0;
     }
 
-    constexpr double kMaximumWidth = 0.40;
-    const double end = std::min(
-        start + kMaximumWidth * std::clamp(params.width, 0.0, 1.0), 1.0);
+    const double widthParam = std::clamp(params.width, 0.0, 1.0);
+    const double smoothParam = std::clamp(params.smoothness, 0.0, 1.0);
+
+    double maxSpan = 0.40;
+    if (params.blendFormula == SrBlendFormula::FilmicSoftKnee) {
+        maxSpan = 0.60; // Broader span for gentle, seam-free sky/skin roll-off
+    } else if (params.blendFormula == SrBlendFormula::HighlightPriority) {
+        maxSpan = 0.25; // Tighter late transition preserving pure S across midtones
+    } else if (params.blendFormula == SrBlendFormula::SnrOptimal) {
+        maxSpan = 0.35;
+    }
+
+    const double end = std::min(start + maxSpan * widthParam, 1.0);
     if (end - start < 1e-6) {
         return normalizedS >= 1.0 ? fade : 0.0;
     }
@@ -330,10 +341,33 @@ double srBlendWeight(double normalizedS, const SrMergeParams &params)
     if (normalizedS >= end) {
         return fade;
     }
+
     const double t = (normalizedS - start) / (end - start);
+    if (params.blendFormula == SrBlendFormula::FilmicSoftKnee) {
+        // C2-continuous quintic Hermite S-curve shaped by smoothness
+        const double shaped = std::pow(t, 0.65 + 1.35 * smoothParam);
+        const double sCurve = shaped * shaped * shaped * (shaped * (6.0 * shaped - 15.0) + 10.0);
+        return fade * sCurve;
+    }
+    if (params.blendFormula == SrBlendFormula::HighlightPriority) {
+        // Late cosine knee: stays near 0 early, then commits rapidly to full R before sClip
+        constexpr double kPi = 3.14159265358979323846;
+        const double warped = std::pow(t, 1.2 + 2.3 * smoothParam);
+        const double cosineKnee = 0.5 * (1.0 - std::cos(kPi * warped));
+        return fade * cosineKnee;
+    }
+    if (params.blendFormula == SrBlendFormula::SnrOptimal) {
+        // Inverse-variance Wiener handoff: w = t^2 / (t^2 + k*(1 - t)^2)
+        // Higher smoothness increases k, keeping noisier R suppressed until S is close to clip.
+        const double k = std::exp(0.5 + 3.0 * smoothParam);
+        const double oneMinusT = 1.0 - t;
+        const double num = t * t;
+        const double den = num + k * oneMinusT * oneMinusT;
+        return fade * (den > 0.0 ? (num / den) : 0.0);
+    }
+
     constexpr double kEaseInGamma = 2.0;
-    return fade * std::pow(
-        t, std::exp(kEaseInGamma * std::clamp(params.smoothness, 0.0, 1.0)));
+    return fade * std::pow(t, std::exp(kEaseInGamma * smoothParam));
 }
 
 float evaluateS7RawBlend(float vs, float vr, float lum, const SrMergeParams &params)
@@ -660,7 +694,7 @@ SrMergeStats mergeSr(const std::vector<uint16_t> &sCfa,
 
     const bool rOnly = (params.channelMode == SrChannelMode::ROnly);
     const bool useS7Formula = (params.channelMode == SrChannelMode::Merged &&
-                               params.blendFormula != SrBlendFormula::SmoothCurve);
+                               srIsS7RawFormula(params.blendFormula));
 
     // Precompute fast LUTs for s7raw formulas (Vr^(1/g) and L^n) so per-pixel
     // merging avoids calling std::pow on 6 million sites.
@@ -760,7 +794,7 @@ SrMergeStats mergeSr(const std::vector<uint16_t> &sCfa,
                         ++localReplaced;
                     }
                     break;
-                case SrBlendFormula::SmoothCurve:
+                default:
                     break;
                 }
             } else {
@@ -788,6 +822,174 @@ SrMergeStats mergeSr(const std::vector<uint16_t> &sCfa,
         stats.replacedSites += localReplaced;
     });
     return stats;
+}
+
+AutoBlendRecommendation recommendAutoBlend(const std::vector<uint16_t> &sCfa,
+                                           const std::vector<float> &projectedR,
+                                           const std::vector<uint8_t> &channels,
+                                           int width,
+                                           int height,
+                                           const SrCalibration &calibration,
+                                           double iso)
+{
+    AutoBlendRecommendation rec;
+    const size_t total = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (width <= 0 || height <= 0 || sCfa.size() < total ||
+        projectedR.size() < total || channels.size() < total) {
+        rec.summary = "Default Smooth Curve (no raw frame loaded).";
+        return rec;
+    }
+
+    // Fast strided scan across the honeycomb diamond (every 2nd row/col -> ~1.5M sites in <3 ms)
+    constexpr int kHeadroomBins = 1024;
+    constexpr double kMaxHeadroomEv = 4.5;
+    std::array<uint64_t, kHeadroomBins> headroomHist{};
+    uint64_t validSites = 0;
+    uint64_t sClipped = 0;
+    uint64_t sNearClip = 0;
+    uint64_t rClipped = 0;
+    uint64_t headroomCount = 0;
+
+    for (int row = 0; row < height; row += 2) {
+        const size_t rowOff = static_cast<size_t>(row) * static_cast<size_t>(width);
+        for (int col = 0; col < width; col += 2) {
+            const size_t idx = rowOff + static_cast<size_t>(col);
+            const uint8_t ch = channels[idx];
+            if (ch == kOutsideDiamond) {
+                continue;
+            }
+            ++validSites;
+            const int color = srColorClass(ch);
+            const double sClip = std::max(calibration.sClip[color], 1.0);
+            const double rClip = std::max(calibration.rClip[color], 1.0);
+            const double sNorm = static_cast<double>(sCfa[idx]) / sClip;
+            const double rRaw = static_cast<double>(projectedR[idx]);
+
+            if (sNorm >= 0.96) {
+                ++sClipped;
+            } else if (sNorm >= 0.75) {
+                ++sNearClip;
+            }
+            if (rRaw >= 0.95 * rClip) {
+                ++rClipped;
+            }
+
+            if (sNorm >= 0.90 && rRaw > 0.0) {
+                const double rCal = std::max(
+                    rRaw * calibration.gain[color] + calibration.intercept[color], 0.0);
+                const double ratio = rCal / sClip;
+                if (ratio > 1.0) {
+                    const double ev = std::min(std::log2(ratio), kMaxHeadroomEv);
+                    const int bin = std::clamp(
+                        static_cast<int>(ev / kMaxHeadroomEv * (kHeadroomBins - 1)),
+                        0, kHeadroomBins - 1);
+                    ++headroomHist[static_cast<size_t>(bin)];
+                    ++headroomCount;
+                }
+            }
+        }
+    }
+
+    if (validSites == 0) {
+        rec.summary = "Default Smooth Curve (empty sensor region).";
+        return rec;
+    }
+
+    rec.sClippedFraction = static_cast<double>(sClipped) / static_cast<double>(validSites);
+    rec.sNearClipFraction = static_cast<double>(sNearClip) / static_cast<double>(validSites);
+    rec.rClippedFraction = static_cast<double>(rClipped) / static_cast<double>(validSites);
+
+    // 98th percentile of positive R-over-S headroom (robust against isolated hot pixels)
+    if (headroomCount >= 32) {
+        const uint64_t target = static_cast<uint64_t>(std::ceil(headroomCount * 0.98));
+        uint64_t accum = 0;
+        for (int b = 0; b < kHeadroomBins; ++b) {
+            accum += headroomHist[static_cast<size_t>(b)];
+            if (accum >= target) {
+                rec.rHeadroomEv = (static_cast<double>(b) / static_cast<double>(kHeadroomBins - 1)) *
+                                  kMaxHeadroomEv;
+                break;
+            }
+        }
+    }
+
+    const double effectiveIso = std::max(iso, 100.0);
+    const double clippedPct = rec.sClippedFraction * 100.0;
+    const double nearClipPct = rec.sNearClipFraction * 100.0;
+    char buf[256];
+
+    // 1. Minimal/no clipped S highlights -> keep pure S to avoid injecting R read noise.
+    if (rec.sClippedFraction < 0.0005 && rec.rHeadroomEv < 0.18) {
+        rec.formula = SrBlendFormula::SnrOptimal;
+        rec.start = 0.96;
+        rec.width = 0.10;
+        rec.smoothness = 0.75;
+        rec.rMixStrength = 0.45;
+        std::snprintf(buf, sizeof(buf),
+                      "Auto: SNR-Optimal (%.2f%% clipped, +%.1f EV R) — minimal clipping, preserving pure S.",
+                      clippedPct, rec.rHeadroomEv);
+        rec.summary = buf;
+        return rec;
+    }
+
+    // 2. High ISO (ISO >= 800) -> R plane has elevated read noise; delay handoff with Wiener curve.
+    if (effectiveIso >= 800.0) {
+        rec.formula = SrBlendFormula::SnrOptimal;
+        const double isoFactor = std::clamp(std::log2(effectiveIso / 800.0) / 2.0, 0.0, 1.0);
+        rec.start = std::clamp(0.89 + 0.05 * isoFactor - 0.03 * std::min(rec.rHeadroomEv / 2.5, 1.0),
+                               0.86, 0.95);
+        rec.width = std::clamp(0.20 - 0.06 * isoFactor, 0.12, 0.24);
+        rec.smoothness = 0.65 + 0.15 * isoFactor;
+        rec.rMixStrength = 1.0;
+        std::snprintf(buf, sizeof(buf),
+                      "Auto: SNR-Optimal (ISO %.0f, %.1f%% clipped, +%.1f EV R) — late handoff suppresses R noise.",
+                      effectiveIso, clippedPct, rec.rHeadroomEv);
+        rec.summary = buf;
+        return rec;
+    }
+
+    // 3. Heavy highlight clipping or huge R headroom -> Highlight Priority for maximum DR + crisp midtones.
+    if (rec.sClippedFraction >= 0.025 || rec.rHeadroomEv >= 2.0) {
+        rec.formula = SrBlendFormula::HighlightPriority;
+        const double clipBoost = std::clamp(rec.sClippedFraction / 0.12, 0.0, 1.0);
+        rec.start = std::clamp(0.90 - 0.05 * clipBoost, 0.84, 0.92);
+        rec.width = std::clamp(0.20 + 0.12 * clipBoost, 0.18, 0.34);
+        rec.smoothness = 0.45;
+        rec.rMixStrength = 1.0;
+        std::snprintf(buf, sizeof(buf),
+                      "Auto: Highlight Priority (%.1f%% clipped, +%.1f EV R) — maximum DR recovery.",
+                      clippedPct, rec.rHeadroomEv);
+        rec.summary = buf;
+        return rec;
+    }
+
+    // 4. Broad bright tones at low/medium ISO (portraits, clouds, skies) -> Filmic Soft Knee.
+    if (rec.sNearClipFraction >= 0.07) {
+        rec.formula = SrBlendFormula::FilmicSoftKnee;
+        const double brightFactor = std::clamp((rec.sNearClipFraction - 0.07) / 0.25, 0.0, 1.0);
+        rec.start = std::clamp(0.80 - 0.08 * brightFactor, 0.70, 0.82);
+        rec.width = std::clamp(0.32 + 0.14 * brightFactor, 0.28, 0.48);
+        rec.smoothness = 0.55;
+        rec.rMixStrength = 1.0;
+        std::snprintf(buf, sizeof(buf),
+                      "Auto: Filmic Soft Knee (%.1f%% bright, +%.1f EV R) — smooth roll-off for skies/skin.",
+                      nearClipPct, rec.rHeadroomEv);
+        rec.summary = buf;
+        return rec;
+    }
+
+    // 5. Balanced general scene -> tuned Smooth Curve.
+    rec.formula = SrBlendFormula::SmoothCurve;
+    const double drFactor = std::clamp(rec.rHeadroomEv / 2.0, 0.0, 1.0);
+    rec.start = std::clamp(0.90 - 0.06 * drFactor, 0.82, 0.92);
+    rec.width = std::clamp(0.20 + 0.10 * drFactor, 0.18, 0.32);
+    rec.smoothness = 0.55;
+    rec.rMixStrength = 1.0;
+    std::snprintf(buf, sizeof(buf),
+                  "Auto: Smooth Curve (%.1f%% clipped, +%.1f EV R) — balanced highlight transition.",
+                  clippedPct, rec.rHeadroomEv);
+    rec.summary = buf;
+    return rec;
 }
 
 } // namespace superccd

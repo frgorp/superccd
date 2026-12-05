@@ -1135,6 +1135,24 @@ bool SuperCCDEngine::renderScene(const std::string &inputPath,
     return true;
 }
 
+bool SuperCCDEngine::recommendAutoBlend(const std::string &inputPath,
+                                        superccd::AutoBlendRecommendation &recommendationOut,
+                                        std::string &error)
+{
+    if (!ensureCfaCache(inputPath, error)) {
+        return false;
+    }
+    recommendationOut = superccd::recommendAutoBlend(
+        m_cfaCache.sCfa,
+        m_cfaCache.projectedR,
+        m_cfaCache.channels,
+        m_cfaCache.width,
+        m_cfaCache.height,
+        m_cfaCache.calibration,
+        m_cfaCache.metadata.iso);
+    return true;
+}
+
 superccd::EditParams SuperCCDEngine::composeEditParams(const superccd::EditParams &channel,
                                                        const superccd::EditParams &master)
 {

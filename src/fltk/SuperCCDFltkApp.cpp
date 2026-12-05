@@ -116,6 +116,9 @@ std::string blendFormulaToKey(superccd::SrBlendFormula f)
     case superccd::SrBlendFormula::S7Type2: return "s7_type2";
     case superccd::SrBlendFormula::S7Easy: return "s7_easy";
     case superccd::SrBlendFormula::S7Linear: return "s7_linear";
+    case superccd::SrBlendFormula::FilmicSoftKnee: return "filmic_soft_knee";
+    case superccd::SrBlendFormula::HighlightPriority: return "highlight_priority";
+    case superccd::SrBlendFormula::SnrOptimal: return "snr_optimal";
     case superccd::SrBlendFormula::SmoothCurve:
     default: return "smooth_curve";
     }
@@ -128,6 +131,9 @@ superccd::SrBlendFormula blendFormulaFromKey(const std::string &s)
     if (s == "s7_type2") return superccd::SrBlendFormula::S7Type2;
     if (s == "s7_easy") return superccd::SrBlendFormula::S7Easy;
     if (s == "s7_linear") return superccd::SrBlendFormula::S7Linear;
+    if (s == "filmic_soft_knee") return superccd::SrBlendFormula::FilmicSoftKnee;
+    if (s == "highlight_priority") return superccd::SrBlendFormula::HighlightPriority;
+    if (s == "snr_optimal") return superccd::SrBlendFormula::SnrOptimal;
     return superccd::SrBlendFormula::SmoothCurve;
 }
 
@@ -848,6 +854,7 @@ struct App {
 
     Fl_Value_Slider *slRExp = nullptr;
     FltkTransitionCurve *curveWidget = nullptr;
+    Fl_Box *lblAutoBlendNote = nullptr;
 
     bool uiGuard = false;
 
@@ -1090,6 +1097,48 @@ struct App {
                 "s7Gamma": 2.2, "s7Mix": 0.5, "s7Power": 1,
                 "srBlendFormula": "smooth_curve", "srChannelMode": "merged", "version": "2.2.0"
             })JSON"},
+            {"Filmic Soft Knee", R"JSON({
+                "chromaNoiseReduction": 0.5, "correctPreviewOutliers": false,
+                "developBlacks": 0, "developContrast": 0, "developExposure": 0,
+                "developGamma": 100, "developHighlights": 0, "developReconstruct": true,
+                "developReconstructNeutralize": 60, "developReconstructThreshold": 92,
+                "developSaturation": 0, "developShadows": 0, "developSharpenAmount": 0,
+                "developTemperatureKelvin": 0, "developTint": 0, "developVibrance": 0,
+                "developWhites": 0, "lumaNoiseReduction": 0.5,
+                "rBlueGain": 1, "rExposureEv": 0, "rLumaNoiseReduction": 0,
+                "rMixStrength": 1, "rRedGain": 1, "removeDefects": true,
+                "rTransitionDelay": 0.38, "rTransitionSmoothness": 0.55, "rTransitionStart": 0.76,
+                "s7Gamma": 2.2, "s7Mix": 0.5, "s7Power": 1,
+                "srBlendFormula": "filmic_soft_knee", "srChannelMode": "merged", "version": "2.2.0"
+            })JSON"},
+            {"Highlight Priority (HDR)", R"JSON({
+                "chromaNoiseReduction": 0.5, "correctPreviewOutliers": false,
+                "developBlacks": 0, "developContrast": 0, "developExposure": 0,
+                "developGamma": 100, "developHighlights": 0, "developReconstruct": true,
+                "developReconstructNeutralize": 60, "developReconstructThreshold": 92,
+                "developSaturation": 0, "developShadows": 0, "developSharpenAmount": 0,
+                "developTemperatureKelvin": 0, "developTint": 0, "developVibrance": 0,
+                "developWhites": 0, "lumaNoiseReduction": 0.5,
+                "rBlueGain": 1, "rExposureEv": 0, "rLumaNoiseReduction": 0,
+                "rMixStrength": 1, "rRedGain": 1, "removeDefects": true,
+                "rTransitionDelay": 0.24, "rTransitionSmoothness": 0.45, "rTransitionStart": 0.88,
+                "s7Gamma": 2.2, "s7Mix": 0.5, "s7Power": 1,
+                "srBlendFormula": "highlight_priority", "srChannelMode": "merged", "version": "2.2.0"
+            })JSON"},
+            {"SNR-Optimal (High ISO)", R"JSON({
+                "chromaNoiseReduction": 0.5, "correctPreviewOutliers": false,
+                "developBlacks": 0, "developContrast": 0, "developExposure": 0,
+                "developGamma": 100, "developHighlights": 0, "developReconstruct": true,
+                "developReconstructNeutralize": 60, "developReconstructThreshold": 92,
+                "developSaturation": 0, "developShadows": 0, "developSharpenAmount": 0,
+                "developTemperatureKelvin": 0, "developTint": 0, "developVibrance": 0,
+                "developWhites": 0, "lumaNoiseReduction": 0.5,
+                "rBlueGain": 1, "rExposureEv": 0, "rLumaNoiseReduction": 0,
+                "rMixStrength": 1, "rRedGain": 1, "removeDefects": true,
+                "rTransitionDelay": 0.18, "rTransitionSmoothness": 0.7, "rTransitionStart": 0.92,
+                "s7Gamma": 2.2, "s7Mix": 0.5, "s7Power": 1,
+                "srBlendFormula": "snr_optimal", "srChannelMode": "merged", "version": "2.2.0"
+            })JSON"},
             {"s7raw - Easy", R"JSON({
                 "chromaNoiseReduction": 0.5, "correctPreviewOutliers": false,
                 "developBlacks": 0, "developContrast": 0, "developExposure": 0,
@@ -1295,11 +1344,14 @@ struct App {
         // Blend formula & sliders
         int formulaIdx = 0;
         switch (settings.srBlendFormula) {
-        case superccd::SrBlendFormula::S7Easy: formulaIdx = 1; break;
-        case superccd::SrBlendFormula::S7Simple: formulaIdx = 2; break;
-        case superccd::SrBlendFormula::S7Type1: formulaIdx = 3; break;
-        case superccd::SrBlendFormula::S7Type2: formulaIdx = 4; break;
-        case superccd::SrBlendFormula::S7Linear: formulaIdx = 5; break;
+        case superccd::SrBlendFormula::FilmicSoftKnee: formulaIdx = 1; break;
+        case superccd::SrBlendFormula::HighlightPriority: formulaIdx = 2; break;
+        case superccd::SrBlendFormula::SnrOptimal: formulaIdx = 3; break;
+        case superccd::SrBlendFormula::S7Easy: formulaIdx = 4; break;
+        case superccd::SrBlendFormula::S7Simple: formulaIdx = 5; break;
+        case superccd::SrBlendFormula::S7Type1: formulaIdx = 6; break;
+        case superccd::SrBlendFormula::S7Type2: formulaIdx = 7; break;
+        case superccd::SrBlendFormula::S7Linear: formulaIdx = 8; break;
         case superccd::SrBlendFormula::SmoothCurve:
         default: formulaIdx = 0; break;
         }
@@ -1323,8 +1375,8 @@ struct App {
 
     void updateBlendFormulaVisibility()
     {
-        const bool isSmooth = (settings.srBlendFormula == superccd::SrBlendFormula::SmoothCurve);
-        if (isSmooth) {
+        const bool isCurveMode = !superccd::srIsS7RawFormula(settings.srBlendFormula);
+        if (isCurveMode) {
             grpSmoothCurve->show();
             grpS7Blend->hide();
         } else {
@@ -1335,6 +1387,65 @@ struct App {
             if (usesG) slS7Gamma->activate(); else slS7Gamma->deactivate();
             if (usesN) slS7Power->activate(); else slS7Power->deactivate();
         }
+    }
+
+    struct AutoBlendAsyncResult {
+        App *app = nullptr;
+        bool ok = false;
+        std::string error;
+        superccd::AutoBlendRecommendation rec;
+    };
+
+    static void onAutoBlendCompleteAwake(void *data)
+    {
+        std::unique_ptr<AutoBlendAsyncResult> res(static_cast<AutoBlendAsyncResult *>(data));
+        App *app = res->app;
+        if (!res->ok) {
+            app->setStatus("Auto Blend failed: " + res->error);
+            if (app->lblAutoBlendNote) {
+                app->lblAutoBlendNote->copy_label(("Auto Blend failed: " + res->error).c_str());
+                app->lblAutoBlendNote->redraw();
+            }
+            return;
+        }
+        app->settings.srBlendFormula = res->rec.formula;
+        app->settings.rTransitionStart = res->rec.start;
+        app->settings.rTransitionDelay = res->rec.width;
+        app->settings.rTransitionSmoothness = res->rec.smoothness;
+        app->settings.rMixStrength = res->rec.rMixStrength;
+        if (app->activeChannel != superccd::SrChannelMode::Merged) {
+            app->activeChannel = superccd::SrChannelMode::Merged;
+            app->settings.srChannelMode = superccd::SrChannelMode::Merged;
+        }
+        app->syncUiFromState();
+        app->scheduleSettingsSave();
+        if (app->lblAutoBlendNote) {
+            app->lblAutoBlendNote->copy_label(res->rec.summary.c_str());
+            app->lblAutoBlendNote->redraw();
+        }
+        app->setStatus(res->rec.summary);
+        if (app->usesDualChannelBlend() && app->sScene && app->rScene) {
+            app->updatePreviewDisplay(false);
+        } else {
+            app->startAsyncPreviewUpdate();
+        }
+    }
+
+    void runAutoBlend()
+    {
+        if (currentFileIdx < 0 || currentFileIdx >= static_cast<int>(files.size())) {
+            setStatus("Load an S3/S5 Pro .RAF file first to run Auto Blend.");
+            return;
+        }
+        const std::string inputPath = files[static_cast<size_t>(currentFileIdx)];
+        setStatus("Analyzing S & R highlights for Auto Blend...");
+        std::thread([this, inputPath]() {
+            auto res = std::make_unique<AutoBlendAsyncResult>();
+            res->app = this;
+            std::lock_guard<std::mutex> lock(workerMutex);
+            res->ok = engine.recommendAutoBlend(inputPath, res->rec, res->error);
+            Fl::awake(onAutoBlendCompleteAwake, res.release());
+        }).detach();
     }
 
     // ---- Live Preview Display (no scene rebuild) ----
@@ -1517,6 +1628,10 @@ struct App {
         activeScene.reset();
         loadSettingsForCurrentFile();
         settings.previewRotation = SuperCCDEngine::readFileRotationDegrees(files[static_cast<size_t>(idx)]);
+        if (lblAutoBlendNote) {
+            lblAutoBlendNote->label("Click Auto Blend to analyze S/R highlight clipping, R headroom & ISO.");
+            lblAutoBlendNote->redraw();
+        }
         syncUiFromState();
         startAsyncPreviewUpdate();
     }
@@ -2107,11 +2222,14 @@ int runSuperCcdFltkApp(int argc, char *argv[], const std::string &initialFile)
             const int sw = rightW - 38;
             int sy = y0 + 32;
 
-            app.chBlendFormula = new Fl_Choice(sx, sy + 14, sw, 24, "Blend Formula:");
+            app.chBlendFormula = new Fl_Choice(sx, sy + 14, sw - 76, 24, "Blend Formula:");
             app.chBlendFormula->align(FL_ALIGN_TOP_LEFT);
             app.chBlendFormula->labelsize(11);
             app.chBlendFormula->textsize(11);
             app.chBlendFormula->add("Smooth Curve");
+            app.chBlendFormula->add("Filmic Soft Knee");
+            app.chBlendFormula->add("Highlight Priority (HDR)");
+            app.chBlendFormula->add("SNR-Optimal (High ISO)");
             app.chBlendFormula->add("s7raw Easy");
             app.chBlendFormula->add("s7raw Simple");
             app.chBlendFormula->add("s7raw Type 1");
@@ -2122,15 +2240,18 @@ int runSuperCcdFltkApp(int argc, char *argv[], const std::string &initialFile)
                 auto *a = static_cast<App *>(ud);
                 if (a->uiGuard) return;
                 const int idx = static_cast<Fl_Choice *>(w)->value();
-                static const superccd::SrBlendFormula kMap[6] = {
+                static const superccd::SrBlendFormula kMap[9] = {
                     superccd::SrBlendFormula::SmoothCurve,
+                    superccd::SrBlendFormula::FilmicSoftKnee,
+                    superccd::SrBlendFormula::HighlightPriority,
+                    superccd::SrBlendFormula::SnrOptimal,
                     superccd::SrBlendFormula::S7Easy,
                     superccd::SrBlendFormula::S7Simple,
                     superccd::SrBlendFormula::S7Type1,
                     superccd::SrBlendFormula::S7Type2,
                     superccd::SrBlendFormula::S7Linear
                 };
-                a->settings.srBlendFormula = kMap[std::clamp(idx, 0, 5)];
+                a->settings.srBlendFormula = kMap[std::clamp(idx, 0, 8)];
                 a->updateBlendFormulaVisibility();
                 a->curveWidget->setParams(a->currentMergeParams());
                 a->scheduleSettingsSave();
@@ -2140,6 +2261,16 @@ int runSuperCcdFltkApp(int argc, char *argv[], const std::string &initialFile)
                 } else {
                     a->queueAutoPreview();
                 }
+            }, &app);
+
+            auto *btnAutoBlend = new Fl_Button(sx + sw - 72, sy + 14, 72, 24, "Auto Blend");
+            btnAutoBlend->color(fl_rgb_color(42, 138, 128));
+            btnAutoBlend->labelcolor(FL_WHITE);
+            btnAutoBlend->labelfont(FL_HELVETICA_BOLD);
+            btnAutoBlend->labelsize(11);
+            btnAutoBlend->tooltip("Analyze S & R highlights and ISO to pick the best blend");
+            btnAutoBlend->callback([](Fl_Widget *, void *ud) {
+                static_cast<App *>(ud)->runAutoBlend();
             }, &app);
             sy += 44;
 
@@ -2291,6 +2422,13 @@ int runSuperCcdFltkApp(int argc, char *argv[], const std::string &initialFile)
                 a->scheduleSettingsSave();
                 a->queueAutoPreview();
             }, &app);
+            sy += 40;
+
+            app.lblAutoBlendNote = new Fl_Box(sx, sy, sw, 42,
+                "Click Auto Blend to analyze S/R highlight clipping, R headroom & ISO.");
+            app.lblAutoBlendNote->align(FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_INSIDE | FL_ALIGN_WRAP);
+            app.lblAutoBlendNote->labelsize(10);
+            app.lblAutoBlendNote->labelcolor(fl_rgb_color(155, 195, 190));
         }
         tabBlend->end();
 

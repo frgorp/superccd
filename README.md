@@ -10,7 +10,7 @@ Forked from [anibarro/superccd](https://github.com/anibarro/superccd), rewritten
 
 - **Lossless Native SuperCCD DNG (`CFALayout = 2`) Export:** Packs the merged S+R diamond CFA grid losslessly into standard 16-bit DNG files compatible with Lightroom, Adobe Camera Raw, RawTherapee, and LibRaw.
 - **Independent S, R, and S+R Channel Editing:** Edit the primary **S** (high-sensitivity shadows/midtones) and **R** (low-sensitivity highlight recovery) channels independently or together, then blend them live.
-- **Smooth Curve + All 5 Classic `s7raw` Blend Equations:** Includes `Smooth Curve`, `s7raw Easy`, `s7raw Simple`, `s7raw Type 1`, `s7raw Type 2`, and `s7raw Linear` with a live transition curve preview and embedded presets.
+- **9 S→R Blend Modes + One-Click Auto Blend:** Includes `Smooth Curve`, `Filmic Soft Knee` ($C^2$ quintic roll-off for skies/portraits), `Highlight Priority (HDR)`, `SNR-Optimal (High ISO)`, and all 5 classic `s7raw` blend equations — plus an **Auto Blend** analyzer that measures S clipping, R highlight headroom, and ISO to pick the optimal curve automatically.
 - **Highlight Recovery Controls:** Per-channel highlight reconstruction toggle with `Threshold (50–99%)` and `Neutralize (0–100%)` to eliminate magenta/cyan clipped highlight casts.
 - **High-Performance Pipeline:**
   - Persistent worker thread pool
@@ -58,8 +58,8 @@ x86_64-w64-mingw32-strip --strip-unneeded build-win64/superccd2dng.exe
 # Launch GUI (optionally opening a .RAF)
 superccd2dng [photo.RAF]
 
-# Convert via CLI to lossless Native SuperCCD DNG
-superccd2dng input.RAF output.dng --native-superccd --blend-formula=s7-easy
+# Convert via CLI to lossless Native SuperCCD DNG (using automatic blend analysis)
+superccd2dng input.RAF output.dng --native-superccd --auto-blend
 ```
 
 Run `superccd2dng --help` for the full list of CLI flags.

@@ -14,7 +14,7 @@
 | `src/fltk/SuperCCDFltkApp.h/.cpp` | Complete FLTK 1.4.2 GUI: drag-and-drop file list, `FltkPreviewCanvas` (cached viewport tiles, zoom/pan, spot WB picker), `FltkHistogram`, EXIF readout bar, `FltkTransitionCurve`, segmented `S+R / S / R` independent channel editing, embedded presets, background worker thread (`Fl::lock`/`Fl::awake`), debounced `.superccd_settings.json` persistence. |
 | `src/SuperCCDEngine.h/.cpp` | Pure-C++17 RAW pipeline: LibRaw dual-shot S/R unpacking, S/R plane alignment, highlight-headroom calibration, S+R merge, direct AMaZE demosaicing + 45° rectification, DCT noise reduction, rotation, per-channel scene caching (`m_baseScenes[3]` / `m_finalScenes[3]`), Native SuperCCD DNG export, single & dual-channel RGB24/RGB16 rendering. |
 | `src/SuperCCDTypes.h` | Pure-C++17 core PODs (`RgbImage8`, `RgbImage16`, `ConversionSettings`, `SuperCCDMetadata`). |
-| `src/SrMerge.h/.cpp` | S→R highlight transition math: `SmoothCurve` plus all 5 classic `s7raw` blend equations (`S7Easy`, `S7Simple`, `S7Type1`, `S7Type2`, `S7Linear`), LUT evaluators, and `detectRCeiling()`. |
+| `src/SrMerge.h/.cpp` | S→R highlight transition math: `SmoothCurve`, `FilmicSoftKnee`, `HighlightPriority`, `SnrOptimal`, all 5 classic `s7raw` blend equations, LUT evaluators, `detectRCeiling()`, and `recommendAutoBlend()`. |
 | `src/AmazeDemosaic.h/.cpp` & `third_party/libraw/amaze_demosaic_RT.cc` | Direct cache-tiled (`TS=160`) AMaZE demosaicer bypassing LibRaw's wrapper, with dynamic tile scheduling and all-zero diamond-corner tile skipping. |
 | `src/SceneDenoise.h/.cpp` | Vectorized 8×8 butterfly orthonormal DCT luminance & chroma denoiser with fused 3-channel box blur and zero per-row heap allocations. |
 | `src/SceneRender.h/.cpp` | Fast linear-to-sRGB Oklab/Rec.709 tone, color, sharpening, and highlight reconstruction renderer (`fastLog2`, `signedCubeRoot`, precomputed horizontal sampling tables, direct RGB24/RGB16 output). |
@@ -44,8 +44,9 @@
 - `SuperCCDEngine.cpp` estimates `channelCeiling` using `srBlendWeight(1.0, mergeParams)` and composes `reconstructThreshold` / `reconstructNeutralize` in `composeEditParams()`.
 - UI exposes `Highlight Recovery` toggle + `Threshold (50–99%)` + `Neutralize (0–100%)` per channel.
 
-### 4. Blend Formulas & Embedded Presets
-- 6 built-in presets (`Default`, `s7raw - Easy`, `s7raw - Linear`, `s7raw - Simple`, `s7raw - Type 1`, `s7raw - Type 2`) are embedded directly inside `SuperCCDFltkApp.cpp::builtinPresets()`.
+### 4. Blend Formulas, Auto Blend & Embedded Presets
+- 9 built-in presets (`Default`, `Filmic Soft Knee`, `Highlight Priority (HDR)`, `SNR-Optimal (High ISO)`, `s7raw - Easy`, `s7raw - Linear`, `s7raw - Simple`, `s7raw - Type 1`, `s7raw - Type 2`) are embedded directly inside `SuperCCDFltkApp.cpp::builtinPresets()`.
+- `recommendAutoBlend()` (wired to the **Auto Blend** GUI button and `--auto-blend` CLI flag) inspects the cached S/R raw planes (`sClippedFraction`, `sNearClipFraction`, 98th-percentile `rHeadroomEv`, and ISO) to select the optimal linear-CFA blend formula and transition parameters in <5 ms.
 - External JSON presets in `<exe_dir>/presets/` are optional: if the user clicks **Save**, custom presets are written there and merged into the dropdown on scan (and external files override built-ins of the same name).
 
 ### 5. FLTK 1.4.2 & Cross-Compile Pitfalls

@@ -31,6 +31,12 @@ public:
     // Quick header-only check returning recommended clockwise rotation degrees (0/90/180/270).
     static int readFileRotationDegrees(const std::string &inputPath);
 
+    // Analyzes the raw S & R sensor planes of inputPath (reusing the cached CFA if
+    // already loaded) and returns an optimal blend formula & parameter recommendation.
+    bool recommendAutoBlend(const std::string &inputPath,
+                            superccd::AutoBlendRecommendation &recommendationOut,
+                            std::string &error);
+
     // Metadata for the currently cached RAF file (valid after renderScene / process).
     const SuperCCDMetadata &cachedMetadata() const { return m_cfaCache.metadata; }
     bool hasCachedMetadata() const { return m_cfaCache.valid; }

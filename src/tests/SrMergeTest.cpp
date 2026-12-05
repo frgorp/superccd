@@ -259,9 +259,154 @@ bool testChannelModesAndGains()
     return true;
 }
 
+bool testNewBlendCurvesAndAutoBlend()
+{
+    // 1. Verify monotonicity, bounds, and endpoints of the 3 new curve formulas.
+    const superccd::SrBlendFormula curveFormulas[] = {
+        superccd::SrBlendFormula::FilmicSoftKnee,
+        superccd::SrBlendFormula::HighlightPriority,
+        superccd::SrBlendFormula::SnrOptimal
+    };
+    for (auto f : curveFormulas) {
+        superccd::SrMergeParams p;
+        p.blendFormula = f;
+        p.start = 0.70;
+        p.width = 0.50;
+        p.smoothness = 0.50;
+        p.rMixStrength = 1.0;
+
+        if (!approx(superccd::srBlendWeight(0.0, p), 0.0) ||
+            !approx(superccd::srBlendWeight(0.70, p), 0.0) ||
+            !approx(superccd::srBlendWeight(1.0, p), 1.0)) {
+            std::fprintf(stderr, "Curve formula %d failed endpoint check\n", static_cast<int>(f));
+            return false;
+        }
+        double prev = 0.0;
+        for (int i = 0; i <= 200; ++i) {
+            const double s = static_cast<double>(i) / 200.0;
+            const double w = superccd::srBlendWeight(s, p);
+            if (w < prev - 1e-9 || w < 0.0 || w > 1.0) {
+                std::fprintf(stderr, "Curve formula %d not monotonic/bounded at s=%.3f (w=%.5f prev=%.5f)\n",
+                             static_cast<int>(f), s, w, prev);
+                return false;
+            }
+            prev = w;
+        }
+    }
+
+    // Verify FilmicSoftKnee and HighlightPriority actually produce distinct shapes.
+    {
+        superccd::SrMergeParams pFilmic, pHighlight;
+        pFilmic.blendFormula = superccd::SrBlendFormula::FilmicSoftKnee;
+        pHighlight.blendFormula = superccd::SrBlendFormula::HighlightPriority;
+        pFilmic.start = pHighlight.start = 0.75;
+        pFilmic.width = pHighlight.width = 0.50;
+        pFilmic.smoothness = pHighlight.smoothness = 0.50;
+        const double wFilmic = superccd::srBlendWeight(0.86, pFilmic);
+        const double wHigh = superccd::srBlendWeight(0.86, pHighlight);
+        if (std::abs(wFilmic - wHigh) < 0.05) {
+            std::fprintf(stderr, "Expected FilmicSoftKnee (%.4f) and HighlightPriority (%.4f) to differ\n",
+                         wFilmic, wHigh);
+            return false;
+        }
+    }
+
+    // 2. Verify recommendAutoBlend across 5 representative real-world scenarios.
+    constexpr int W = 64, H = 64;
+    const size_t N = static_cast<size_t>(W) * static_cast<size_t>(H);
+    std::vector<uint8_t> channels(N, 1);
+    superccd::SrCalibration cal;
+    cal.gain[0] = cal.gain[1] = cal.gain[2] = 16.0;
+    cal.sClip[0] = cal.sClip[1] = cal.sClip[2] = 10000.0;
+    cal.rClip[0] = cal.rClip[1] = cal.rClip[2] = 5000.0;
+
+    // 2a. Unclipped dark/midtone frame -> SnrOptimal keeping pure S (low rMixStrength)
+    {
+        std::vector<uint16_t> s(N, 3000);
+        std::vector<float> r(N, 180.0f);
+        const auto rec = superccd::recommendAutoBlend(s, r, channels, W, H, cal, 100.0);
+        if (rec.formula != superccd::SrBlendFormula::SnrOptimal || rec.rMixStrength > 0.6) {
+            std::fprintf(stderr, "AutoBlend unclipped case failed: formula=%d mix=%.2f (%s)\n",
+                         static_cast<int>(rec.formula), rec.rMixStrength, rec.summary.c_str());
+            return false;
+        }
+    }
+
+    // 2b. High ISO (ISO 1600) with clipped highlights -> SnrOptimal with full R recovery
+    {
+        std::vector<uint16_t> s(N, 3000);
+        std::vector<float> r(N, 180.0f);
+        for (size_t i = 0; i < N / 10; ++i) {
+            s[i] = 10000;
+            r[i] = 1800.0f; // 1800*16 = 28800 -> +1.5 EV headroom
+        }
+        const auto rec = superccd::recommendAutoBlend(s, r, channels, W, H, cal, 1600.0);
+        if (rec.formula != superccd::SrBlendFormula::SnrOptimal || rec.rMixStrength < 0.99 || rec.start < 0.85) {
+            std::fprintf(stderr, "AutoBlend high-ISO case failed: formula=%d start=%.2f (%s)\n",
+                         static_cast<int>(rec.formula), rec.start, rec.summary.c_str());
+            return false;
+        }
+    }
+
+    // 2c. Heavy highlight clipping at ISO 100 -> HighlightPriority
+    {
+        std::vector<uint16_t> s(N, 3000);
+        std::vector<float> r(N, 180.0f);
+        for (size_t i = 0; i < N / 8; ++i) {
+            s[i] = 10000;
+            r[i] = 3000.0f; // +2.26 EV headroom
+        }
+        const auto rec = superccd::recommendAutoBlend(s, r, channels, W, H, cal, 100.0);
+        if (rec.formula != superccd::SrBlendFormula::HighlightPriority || rec.rHeadroomEv < 2.0) {
+            std::fprintf(stderr, "AutoBlend heavy-HDR case failed: formula=%d ev=%.2f (%s)\n",
+                         static_cast<int>(rec.formula), rec.rHeadroomEv, rec.summary.c_str());
+            return false;
+        }
+    }
+
+    // 2d. Broad bright portrait/sky tones at ISO 100 -> FilmicSoftKnee
+    {
+        std::vector<uint16_t> s(N, 3000);
+        std::vector<float> r(N, 180.0f);
+        for (size_t i = 0; i < N / 4; ++i) {
+            s[i] = 8500; // Near-clip bright region (25%)
+            r[i] = 530.0f;
+        }
+        for (size_t i = 0; i < N / 100; ++i) {
+            s[i] = 9800; // 1% clipped
+            r[i] = 1100.0f; // +0.8 EV headroom
+        }
+        const auto rec = superccd::recommendAutoBlend(s, r, channels, W, H, cal, 100.0);
+        if (rec.formula != superccd::SrBlendFormula::FilmicSoftKnee) {
+            std::fprintf(stderr, "AutoBlend portrait/sky case failed: formula=%d (%s)\n",
+                         static_cast<int>(rec.formula), rec.summary.c_str());
+            return false;
+        }
+    }
+
+    // 2e. Balanced scene at ISO 200 -> SmoothCurve
+    {
+        std::vector<uint16_t> s(N, 3000);
+        std::vector<float> r(N, 180.0f);
+        for (size_t i = 0; i < N / 100; ++i) {
+            s[i] = 9800;
+            r[i] = 1200.0f; // +0.94 EV headroom
+        }
+        const auto rec = superccd::recommendAutoBlend(s, r, channels, W, H, cal, 200.0);
+        if (rec.formula != superccd::SrBlendFormula::SmoothCurve) {
+            std::fprintf(stderr, "AutoBlend balanced case failed: formula=%d (%s)\n",
+                         static_cast<int>(rec.formula), rec.summary.c_str());
+            return false;
+        }
+    }
+
+    std::printf("All new blend curves & Auto Blend tests passed.\n");
+    return true;
+}
+
 } // namespace
 
 int main()
 {
-    return testChannelModesAndGains() ? 0 : 1;
+    return (testChannelModesAndGains() && testNewBlendCurvesAndAutoBlend()) ? 0 : 1;
 }

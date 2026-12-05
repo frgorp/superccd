@@ -171,7 +171,8 @@ static void print_help()
         "Options:\n"
         "  --native-superccd        Lossless CFALayout=2 Native SuperCCD DNG (default)\n"
         "  --6mp                    6 MP square CFA DNG\n"
-        "  --blend-formula=<name>   smooth|s7-easy|s7-simple|s7-type1|s7-type2|s7-linear\n"
+        "  --blend-formula=<name>   smooth|filmic|highlight|snr|s7-easy|s7-simple|s7-type1|s7-type2|s7-linear\n"
+        "  --auto-blend             Automatically choose the best S->R blend for the input frame\n"
         "  --start=<0..1>           Smooth curve S->R transition start\n"
         "  --delay=<0.01..1>        Smooth curve S->R transition delay\n"
         "  --smoothness=<0..1>      Smooth curve transition smoothness\n"
@@ -217,8 +218,11 @@ int main(int argc, char *argv[])
     // CLI conversion mode: superccd2dng <input.raf> <output.dng> [options...]
     if (argc >= 3 && argv[1][0] != '-' && argv[2][0] != '-') {
         ConversionSettings settings;
+        bool autoBlend = false;
         for (int i = 3; i < argc; ++i) {
-            if (std::strcmp(argv[i], "--6mp") == 0 || std::strcmp(argv[i], "--6mp-cfa") == 0) {
+            if (std::strcmp(argv[i], "--auto-blend") == 0) {
+                autoBlend = true;
+            } else if (std::strcmp(argv[i], "--6mp") == 0 || std::strcmp(argv[i], "--6mp-cfa") == 0) {
                 settings.exportMode = ExportMode::RawCfa6MP;
             } else if (std::strcmp(argv[i], "--native-superccd") == 0 ||
                        std::strcmp(argv[i], "--native-superccd-dng") == 0) {
@@ -258,6 +262,12 @@ int main(int argc, char *argv[])
                     settings.srBlendFormula = superccd::SrBlendFormula::S7Easy;
                 } else if (std::strcmp(f, "s7-linear") == 0 || std::strcmp(f, "linear") == 0) {
                     settings.srBlendFormula = superccd::SrBlendFormula::S7Linear;
+                } else if (std::strcmp(f, "filmic") == 0 || std::strcmp(f, "filmic-soft-knee") == 0) {
+                    settings.srBlendFormula = superccd::SrBlendFormula::FilmicSoftKnee;
+                } else if (std::strcmp(f, "highlight") == 0 || std::strcmp(f, "highlight-priority") == 0) {
+                    settings.srBlendFormula = superccd::SrBlendFormula::HighlightPriority;
+                } else if (std::strcmp(f, "snr") == 0 || std::strcmp(f, "snr-optimal") == 0) {
+                    settings.srBlendFormula = superccd::SrBlendFormula::SnrOptimal;
                 } else {
                     settings.srBlendFormula = superccd::SrBlendFormula::SmoothCurve;
                 }
@@ -286,6 +296,21 @@ int main(int argc, char *argv[])
 
         SuperCCDEngine engine;
         std::string error;
+        if (autoBlend) {
+            superccd::AutoBlendRecommendation rec;
+            if (!engine.recommendAutoBlend(argv[1], rec, error)) {
+                const std::string msg = "Auto-blend analysis failed: " + error + "\n";
+                write_console_message(msg.c_str(), true);
+                return 2;
+            }
+            settings.srBlendFormula = rec.formula;
+            settings.rTransitionStart = rec.start;
+            settings.rTransitionDelay = rec.width;
+            settings.rTransitionSmoothness = rec.smoothness;
+            settings.rMixStrength = rec.rMixStrength;
+            const std::string info = rec.summary + "\n";
+            write_console_message(info.c_str(), false);
+        }
         if (!engine.process(argv[1], argv[2], settings, error)) {
             const std::string msg = "Conversion failed: " + error + "\n";
             write_console_message(msg.c_str(), true);

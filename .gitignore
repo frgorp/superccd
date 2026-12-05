@@ -2,33 +2,12 @@
 /build/
 /build-win64/
 /dist/
-/build-macos/
-/dist-macos/
-/dist-rpi/
-/build-rpi/
 /CMakeFiles/
 /CMakeCache.txt
-/*.user
-/*.vcxproj*
-/*.sln
-/*.obj
-/*.pdb
-/*.exe
-/*.log
-/processing.log
-/last_error.log
 /Testing/
-
-# Qt Creator
-*.pro.user*
-
-# macOS
+*.obj
+*.pdb
+*.exe
+*.log
 .DS_Store
-
-# Windows
 Thumbs.db
-/tests/*
-/LibRaw/
-/samples
-/.venv/
-/.git-safe-config

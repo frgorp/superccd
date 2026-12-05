@@ -51,6 +51,8 @@ private:
     bool saveSettingsFile(const QJsonObject &root) const;
 
     QString m_outputFolder;
+    mutable QJsonObject m_cachedRoot;
+    mutable bool m_cacheLoaded = false;
     static const QString kSettingsFileName;
 };
 

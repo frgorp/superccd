@@ -9,62 +9,28 @@
 #include <cmath>
 
 namespace {
-// Mirrors the math from SuperCCDProcessor.cpp for the S->R merge (the
-// !sDrivenHighlightsOnly branch, which is what the Transition Settings
-// sliders control in the GUI).
-double blendTAt(double normalizedS, double start, double delay, double smoothness)
+double blendTAt(double normalizedS,
+                double start,
+                double delay,
+                double smoothness,
+                double rMixStrength,
+                superccd::SrChannelMode channelMode,
+                superccd::SrBlendFormula blendFormula,
+                double s7Mix,
+                double s7Gamma,
+                double s7Power)
 {
-    const double startClamped = std::clamp(start, 0.0, 1.0);
-    const double delayClamped = std::clamp(delay, 0.0, 1.0);
-    const double smoothnessClamped = std::clamp(smoothness, 0.0, 1.0);
-
-    // blendStart / blendEnd and blendScale mirror the logic in
-    // SuperCCDProcessor.cpp so the graph matches the actual
-    // conversion behavior. The ceiling matches the slider's
-    // fine-control zone in MainWindow.cpp.
-    constexpr double kMergeStartFullWidthCeiling = 0.9985;
-    constexpr double kMaxWidth = 0.40;
-    double blendScale = 1.0;
-    if (startClamped > kMergeStartFullWidthCeiling) {
-        const double u = (startClamped - kMergeStartFullWidthCeiling)
-                         / (1.0 - kMergeStartFullWidthCeiling);
-        const double s = u * u * (3.0 - 2.0 * u);
-        blendScale = 1.0 - s;
-    }
-    double blendStart;
-    double blendEnd;
-    if (blendScale < 1e-6) {
-        // Defensive: a 0 scale means "no merge at all" -> curve
-        // stays at 0 across the whole S range.
-        blendStart = 1.0;
-        blendEnd = 1.0;
-    } else {
-        const double width = kMaxWidth * delayClamped;
-        // Clamp blendStart to [0, 1.0) and cap blendEnd at 1.0 without
-        // using std::clamp with lo > hi.
-        blendStart = std::clamp(startClamped, 0.0, 1.0);
-        blendEnd = std::min(blendStart + width, 1.0);
-        if (blendEnd - blendStart < 1e-6) {
-            blendStart = 1.0;
-            blendEnd = 1.0;
-        }
-    }
-
-    if (normalizedS <= blendStart) {
-        return 0.0;
-    }
-    if (normalizedS >= blendEnd) {
-        return blendScale;
-    }
-
-    const double t = (normalizedS - blendStart) / (blendEnd - blendStart);
-    // Ease-in / exponential shape: blendT = t ^ k, with
-    // k = exp(GAMMA * smoothness). smoothness=0 -> k=1 (straight line),
-    // smoothness=1 -> k~exp(2.0)~7.4 (sharp ~90deg).
-    constexpr double kEaseInGamma = 2.0;
-    const double baseBlendT = std::pow(std::max(t, 0.0),
-                                       std::exp(kEaseInGamma * smoothnessClamped));
-    return baseBlendT * blendScale;
+    superccd::SrMergeParams params;
+    params.channelMode = channelMode;
+    params.blendFormula = blendFormula;
+    params.start = start;
+    params.width = delay;
+    params.smoothness = smoothness;
+    params.rMixStrength = rMixStrength;
+    params.s7Mix = s7Mix;
+    params.s7Gamma = s7Gamma;
+    params.s7Power = s7Power;
+    return superccd::srBlendWeight(normalizedS, params);
 }
 } // namespace
 
@@ -88,14 +54,31 @@ QSize TransitionCurveWidget::minimumSizeHint() const
     return QSize(180, 140);
 }
 
-void TransitionCurveWidget::setParameters(double start, double delay, double smoothness)
+void TransitionCurveWidget::setParameters(double start,
+                                          double delay,
+                                          double smoothness,
+                                          double rMixStrength,
+                                          superccd::SrChannelMode channelMode,
+                                          superccd::SrBlendFormula blendFormula,
+                                          double s7Mix,
+                                          double s7Gamma,
+                                          double s7Power)
 {
-    if (m_start == start && m_delay == delay && m_smoothness == smoothness) {
+    if (m_start == start && m_delay == delay && m_smoothness == smoothness &&
+        m_rMixStrength == rMixStrength && m_channelMode == channelMode &&
+        m_blendFormula == blendFormula && m_s7Mix == s7Mix &&
+        m_s7Gamma == s7Gamma && m_s7Power == s7Power) {
         return;
     }
     m_start = start;
     m_delay = delay;
     m_smoothness = smoothness;
+    m_rMixStrength = rMixStrength;
+    m_channelMode = channelMode;
+    m_blendFormula = blendFormula;
+    m_s7Mix = s7Mix;
+    m_s7Gamma = s7Gamma;
+    m_s7Power = s7Power;
     update();
 }
 
@@ -209,7 +192,8 @@ void TransitionCurveWidget::paintEvent(QPaintEvent * /*event*/)
     bool started = false;
     for (int i = 0; i < kSamples; ++i) {
         const double s = i / static_cast<double>(kSamples - 1);
-        const double w = blendTAt(s, m_start, m_delay, m_smoothness);
+        const double w = blendTAt(s, m_start, m_delay, m_smoothness, m_rMixStrength,
+                                  m_channelMode, m_blendFormula, m_s7Mix, m_s7Gamma, m_s7Power);
         const int sx = xToScreen(s);
         const int sy = yToScreen(w);
         if (!started) {

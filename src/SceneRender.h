@@ -163,6 +163,17 @@ public:
                 uint16_t *output,
                 size_t strideValues) const;
 
+    // Direct 8-bit ARGB32/RGB32 render (0xFFRRGGBB per pixel, rows stridePixels apart).
+    // Avoids allocating a separate 16-bit intermediate image and extra conversion pass.
+    void renderRgb32(double sourceX,
+                     double sourceY,
+                     double sourceWidth,
+                     double sourceHeight,
+                     int outWidth,
+                     int outHeight,
+                     uint32_t *output,
+                     size_t stridePixels) const;
+
     // Luminance tone response for tests and diagnostics: the display-linear
     // output for a scene luminance, without local adjustments.
     double toneResponse(double sceneLuminance) const;
@@ -191,11 +202,13 @@ private:
 
     std::array<float, 9> m_workFromCamera{};
     bool m_reconstruct = false;
+    bool m_useGuide = false;
     std::array<float, 3> m_ceilingStart{};
     std::array<float, 3> m_ceilingInverseRange{};
     std::array<float, 3> m_balance{};
     float m_neutralize = 0.0f;
     float m_exposureLog2 = 0.0f;
+    float m_invExposure = 1.0f;
     float m_noiseLog2 = 0.0f;
     float m_saturationScale = 1.0f;
     float m_vibrance = 0.0f;

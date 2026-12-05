@@ -1,26 +1,33 @@
 cmake_minimum_required(VERSION 3.16)
-project(superccd2dng VERSION 2.2.0 LANGUAGES CXX)
+project(superccd2dng VERSION 2.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTORCC ON)
-set(CMAKE_AUTOUIC ON)
 
 if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
-  set(CMAKE_OSX_DEPLOYMENT_TARGET "26.0" CACHE STRING "Minimum macOS version" FORCE)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version" FORCE)
 endif()
 
-find_package(Qt6 COMPONENTS Widgets REQUIRED)
+# Locate prebuilt FLTK 1.4.2 static libraries
+set(FLTK_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../s7raw/third_party/fltk-1.4.2" CACHE PATH "FLTK 1.4 source directory")
+if(NOT DEFINED FLTK_BUILD_DIR OR FLTK_BUILD_DIR STREQUAL "")
+  if(WIN32)
+    set(FLTK_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../s7raw/third_party/fltk-build-win64" CACHE PATH "FLTK 1.4 build directory")
+  else()
+    set(FLTK_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../s7raw/third_party/fltk-build-linux" CACHE PATH "FLTK 1.4 build directory")
+  endif()
+endif()
+
+find_package(FLTK REQUIRED CONFIG PATHS "${FLTK_BUILD_DIR}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 find_package(Threads REQUIRED)
 
 set(LIBRAW_ROOT "" CACHE PATH "Root directory for LibRaw installation")
 find_path(LIBRAW_INCLUDE_DIR NAMES libraw/libraw.h raw/libraw.h
           PATHS ${LIBRAW_ROOT}
           PATH_SUFFIXES include include/lib)
-find_library(LIBRAW_LIBRARY NAMES libraw_static rawlibraw libraw libraw-19 libraw19
+find_library(LIBRAW_LIBRARY NAMES raw_r raw libraw_static rawlibraw libraw libraw-19 libraw19
               PATHS ${LIBRAW_ROOT}
-              PATH_SUFFIXES lib lib64 lib/x64 lib64/x64 lib/Win32 lib/aarch64-linux-gnu)
+              PATH_SUFFIXES lib lib64 lib/x64 lib64/x64 lib/Win32 lib/aarch64-linux-gnu lib/x86_64-linux-gnu)
 
 set(DNG_SDK_ROOT "" CACHE PATH "Root directory for Adobe DNG SDK installation")
 find_path(DNG_SDK_INCLUDE_DIR NAMES dng_sdk.h
@@ -34,10 +41,7 @@ if(NOT LIBRAW_INCLUDE_DIR OR NOT LIBRAW_LIBRARY)
   message(FATAL_ERROR
     "LibRaw not found. Install LibRaw and retry.\n"
     "Set LIBRAW_ROOT to the LibRaw install root, or specify LIBRAW_INCLUDE_DIR "
-    "and LIBRAW_LIBRARY manually.\n"
-    "Example: cmake -S . -B build -G \"Visual Studio 18 2026\" -A x64 "
-    "-DQt6_DIR=\"X:/path/to/Qt/lib/cmake/Qt6\" "
-    "-DLIBRAW_ROOT=\"X:/path/to/libraw\"")
+    "and LIBRAW_LIBRARY manually.")
 endif()
 
 include_directories(${LIBRAW_INCLUDE_DIR})
@@ -46,7 +50,6 @@ include_directories(${LIBRAW_INCLUDE_DIR})
 set(TIFF_ROOT "" CACHE PATH "Root directory for LibTIFF installation")
 find_package(TIFF QUIET HINTS ${TIFF_ROOT})
 if(NOT TIFF_FOUND)
-  # Try common source layout where headers live in libtiff/
   find_path(TIFF_INCLUDE_DIR NAMES tiffio.h tiff.h
             PATHS ${TIFF_ROOT}
             PATH_SUFFIXES include include/tiff libtiff)
@@ -58,7 +61,7 @@ if(NOT TIFF_FOUND)
     set(TIFF_INCLUDE_DIRS ${TIFF_INCLUDE_DIR})
     set(TIFF_LIBRARIES ${TIFF_LIBRARY})
   elseif(TIFF_INCLUDE_DIR)
-    message(WARNING "Found LibTIFF headers at ${TIFF_INCLUDE_DIR} but no library was found.\nPlease build/install LibTIFF so a .lib/.dll is available and set -DTIFF_ROOT to the install root.")
+    message(WARNING "Found LibTIFF headers at ${TIFF_INCLUDE_DIR} but no library was found.")
   endif()
 endif()
 
@@ -80,32 +83,22 @@ endif()
 
 set(SOURCES
     src/main.cpp
-    src/MainWindow.cpp
-    src/PresetManager.cpp
-    src/ImageSettingsManager.cpp
+    src/fltk/SuperCCDFltkApp.cpp
+    src/SuperCCDEngine.cpp
     src/AmazeDemosaic.cpp
-    src/PreviewCanvas.cpp
-    src/PreviewImageProcessing.cpp
     src/PreviewPixelCorrection.cpp
     src/SceneRender.cpp
     src/SceneDenoise.cpp
     src/SrMerge.cpp
-    src/TransitionCurveWidget.cpp
     src/CfaPlaneAlignment.cpp
-    src/SuperCCDProcessor.cpp
-    src/F200ExrRaw.cpp
+    src/SuperCCDNativeLayout.cpp
     src/DngWriter.cpp
-    src/HistogramWidget.cpp
-    src/WaveformWidget.cpp
-    src/ExposureToolsWindow.cpp
-    resources/app_resources.qrc
 )
 
 if(WIN32)
   list(APPEND SOURCES resources/app_icon.rc)
 endif()
 
-# Determine executable type based on platform
 if(WIN32)
   set(EXECUTABLE_TYPE WIN32)
 elseif(APPLE)
@@ -116,7 +109,6 @@ endif()
 
 add_executable(superccd2dng ${EXECUTABLE_TYPE} ${SOURCES})
 
-# macOS bundle configuration
 if(APPLE)
   set_target_properties(superccd2dng PROPERTIES
     MACOSX_BUNDLE TRUE
@@ -129,53 +121,54 @@ if(APPLE)
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/macos/Info.plist"
     XCODE_ATTRIBUTE_PRODUCT_NAME "SuperCCD2DNG"
   )
-  
-  # Let CMake handle the bundle structure - don't manually set output directory
-  set_target_properties(superccd2dng PROPERTIES
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/SuperCCD2DNG.app/Contents/Frameworks"
-  )
-  
-  # Copy the icon file to the app bundle Resources folder
   add_custom_command(TARGET superccd2dng POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy
     "${CMAKE_SOURCE_DIR}/resources/icons/app_icon.icns"
     "$<TARGET_FILE_DIR:superccd2dng>/../Resources/app_icon.icns"
   )
-
-  # Copy presets directory into the app bundle Resources folder
   add_custom_command(TARGET superccd2dng POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${CMAKE_SOURCE_DIR}/presets"
     "$<TARGET_FILE_DIR:superccd2dng>/../Resources/presets"
   )
 else()
-  # Copy presets directory next to the executable for Windows/Linux builds
   add_custom_command(TARGET superccd2dng POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${CMAKE_SOURCE_DIR}/presets"
     "$<TARGET_FILE_DIR:superccd2dng>/presets"
   )
 endif()
-target_include_directories(superccd2dng PRIVATE src)
-target_link_libraries(superccd2dng PRIVATE Qt6::Widgets Threads::Threads ${LIBRAW_LIBRARY})
-target_compile_definitions(superccd2dng PRIVATE APP_VERSION_STRING="${PROJECT_VERSION}")
 
-if(APPLE)
-  find_library(COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
-  find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
-  find_library(IMAGEIO_FRAMEWORK ImageIO REQUIRED)
-  target_link_libraries(superccd2dng PRIVATE
-    ${COREFOUNDATION_FRAMEWORK}
-    ${COREGRAPHICS_FRAMEWORK}
-    ${IMAGEIO_FRAMEWORK}
-  )
-endif()
+target_include_directories(superccd2dng PRIVATE
+  src
+  "${FLTK_SRC_DIR}/jpeg"
+  "${FLTK_BUILD_DIR}/jpeg"
+)
+target_compile_definitions(superccd2dng PRIVATE
+  APP_VERSION_STRING="${PROJECT_VERSION}"
+  HAVE_FLTK_JPEG=1
+)
+
+target_link_libraries(superccd2dng PRIVATE
+  fltk::fltk
+  fltk::images
+  fltk::jpeg
+  Threads::Threads
+  ${LIBRAW_LIBRARY}
+)
 
 if(DNG_SDK_LIBRARY)
   target_link_libraries(superccd2dng PRIVATE ${DNG_SDK_LIBRARY})
 endif()
 if(TIFF_FOUND)
   target_link_libraries(superccd2dng PRIVATE ${TIFF_LIBRARIES})
+endif()
+if(WIN32)
+  target_link_libraries(superccd2dng PRIVATE ws2_32)
+endif()
+if(MINGW)
+  # Self-contained single-file Windows x64 executable (zero external runtime DLLs)
+  target_link_options(superccd2dng PRIVATE -static -static-libgcc -static-libstdc++ -mwindows)
 endif()
 
 if(MSVC)
@@ -189,36 +182,38 @@ else()
   target_compile_options(superccd2dng PRIVATE "$<$<CONFIG:Release>:-O3>")
 endif()
 
-# Enable LTO/IPO for release builds
-if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.9" OR CMAKE_GENERATOR MATCHES "Visual Studio")
-  include(CheckIPOSupported)
-  if(IPO_SUPPORTED)
-    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
-  endif()
-endif()
-
 include(CTest)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
   add_executable(cfa_plane_alignment_test
     src/tests/CfaPlaneAlignmentTest.cpp
     src/CfaPlaneAlignment.cpp
-  )
-  set_target_properties(cfa_plane_alignment_test PROPERTIES
-    AUTOMOC OFF
-    AUTORCC OFF
-    AUTOUIC OFF
   )
   target_include_directories(cfa_plane_alignment_test PRIVATE src)
   target_link_libraries(cfa_plane_alignment_test PRIVATE Threads::Threads)
   add_test(NAME cfa_plane_alignment_test COMMAND cfa_plane_alignment_test)
 
+  add_executable(superccd_native_layout_test
+    src/tests/SuperCCDNativeLayoutTest.cpp
+    src/SuperCCDNativeLayout.cpp
+  )
+  target_include_directories(superccd_native_layout_test PRIVATE src)
+  target_link_libraries(superccd_native_layout_test PRIVATE Threads::Threads)
+  add_test(NAME superccd_native_layout_test COMMAND superccd_native_layout_test)
+
+  if(TIFF_FOUND)
+    add_executable(native_superccd_dng_roundtrip_test
+      src/tests/NativeSuperCcdDngRoundTripTest.cpp
+      src/DngWriter.cpp
+      src/SuperCCDNativeLayout.cpp
+    )
+    target_include_directories(native_superccd_dng_roundtrip_test PRIVATE src)
+    target_link_libraries(native_superccd_dng_roundtrip_test PRIVATE
+      Threads::Threads ${LIBRAW_LIBRARY} ${TIFF_LIBRARIES})
+    add_test(NAME native_superccd_dng_roundtrip_test COMMAND native_superccd_dng_roundtrip_test)
+  endif()
+
   add_executable(parallel_processing_test
     src/tests/ParallelProcessingTest.cpp
-  )
-  set_target_properties(parallel_processing_test PROPERTIES
-    AUTOMOC OFF
-    AUTORCC OFF
-    AUTOUIC OFF
   )
   target_include_directories(parallel_processing_test PRIVATE src)
   target_link_libraries(parallel_processing_test PRIVATE Threads::Threads)
@@ -228,18 +223,19 @@ if(BUILD_TESTING)
     src/tests/AmazeDemosaicTest.cpp
     src/AmazeDemosaic.cpp
   )
-  set_target_properties(amaze_demosaic_test PROPERTIES
-    AUTOMOC OFF
-    AUTORCC OFF
-    AUTOUIC OFF
-  )
   target_include_directories(amaze_demosaic_test PRIVATE src)
-  target_link_libraries(amaze_demosaic_test PRIVATE Qt6::Widgets Threads::Threads ${LIBRAW_LIBRARY})
+  target_link_libraries(amaze_demosaic_test PRIVATE Threads::Threads ${LIBRAW_LIBRARY})
   add_test(NAME amaze_demosaic_test COMMAND amaze_demosaic_test)
 
+  add_executable(sr_merge_test
+    src/tests/SrMergeTest.cpp
+    src/SrMerge.cpp
+  )
+  target_include_directories(sr_merge_test PRIVATE src)
+  target_link_libraries(sr_merge_test PRIVATE Threads::Threads)
+  add_test(NAME sr_merge_test COMMAND sr_merge_test)
 endif()
 
-# Linux installation support
 if(LINUX)
   install(TARGETS superccd2dng RUNTIME DESTINATION bin)
   install(FILES "${CMAKE_SOURCE_DIR}/LICENSE" DESTINATION share/doc/superccd2dng RENAME copyright)

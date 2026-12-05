@@ -413,9 +413,23 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_fileList(new QListWidget(this))
     , m_outputFolder(new QLineEdit(this))
+    , m_channelModeGroup(new QButtonGroup(this))
+    , m_channelMergedButton(new QPushButton(tr("S + R Merged"), this))
+    , m_channelSButton(new QPushButton(tr("S Channel"), this))
+    , m_channelRButton(new QPushButton(tr("R Channel"), this))
+    , m_activeChannelBanner(new QLabel(this))
+    , m_resetChannelButton(new QPushButton(tr("Reset Channel"), this))
+    , m_srBlendFormulaCombo(new QComboBox(this))
     , m_rTransitionStartSlider(new QSlider(Qt::Horizontal, this))
     , m_rTransitionDelaySlider(new QSlider(Qt::Horizontal, this))
     , m_rTransitionSmoothnessSlider(new QSlider(Qt::Horizontal, this))
+    , m_rMixStrengthSlider(new QSlider(Qt::Horizontal, this))
+    , m_s7MixSlider(new QSlider(Qt::Horizontal, this))
+    , m_s7GammaSlider(new QSlider(Qt::Horizontal, this))
+    , m_s7PowerSlider(new QSlider(Qt::Horizontal, this))
+    , m_rExposureSlider(new QSlider(Qt::Horizontal, this))
+    , m_rRedGainSlider(new QSlider(Qt::Horizontal, this))
+    , m_rBlueGainSlider(new QSlider(Qt::Horizontal, this))
     , m_rLumaNoiseReductionSlider(new QSlider(Qt::Horizontal, this))
     , m_chromaNoiseReductionSlider(new QSlider(Qt::Horizontal, this))
     , m_previewZoomSlider(new QSlider(Qt::Horizontal, this))
@@ -431,9 +445,10 @@ MainWindow::MainWindow(QWidget *parent)
     , m_showExposureToolsCheckBox(new QCheckBox(tr("Exposure tools window"), this))
     , m_exposureToolsWindow(new ExposureToolsWindow(this))
     , m_previewWindow(new QWidget(this, Qt::Window))
-    , m_previewScrollArea(new QScrollArea(m_previewWindow))
+    , m_dockPreviewButton(new QPushButton(tr("Pop Out"), this))
+    , m_previewScrollArea(new QScrollArea(this))
     , m_previewLabel(new PreviewCanvas(m_previewScrollArea))
-    , m_showPreviewButton(new QPushButton(tr("Show Preview"), this))
+    , m_showPreviewButton(new QPushButton(tr("Pop Out Preview"), this))
     , m_previewButton(new QPushButton(tr("Update Preview"), this))
     , m_exportPreviewButton(new QPushButton(tr("Export Preview"), this))
     , m_convertCurrentButton(new QPushButton(tr("Convert"), this))
@@ -441,6 +456,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_exportRafButton(new QPushButton(tr("Export RAF"), this))
     , m_exportAllRafButton(new QPushButton(tr("Export All RAF"), this))
     , m_exportPlaneImagesCheckBox(new QCheckBox(tr("Export S/R Planes"), this))
+    , m_nativeSuperCcdExportCheckBox(new QCheckBox(tr("Native SuperCCD DNG"), this))
     , m_presetCombo(new QComboBox(this))
     , m_savePresetButton(new QPushButton(tr("Save current"), this))
     , m_resetPresetButton(new QPushButton(tr("Reset"), this))
@@ -450,16 +466,24 @@ MainWindow::MainWindow(QWidget *parent)
     , m_statusClearTimer(new QTimer(this))
     , m_autoPreviewTimer(new QTimer(this))
     , m_exposureScopeTimer(new QTimer(this))
+    , m_settingsSaveTimer(new QTimer(this))
     , m_rTransitionStartSpinBox(new QSpinBox(this))
     , m_rTransitionDelaySpinBox(new QSpinBox(this))
     , m_rTransitionSmoothnessSpinBox(new QSpinBox(this))
+    , m_rMixStrengthSpinBox(new QSpinBox(this))
+    , m_s7MixSpinBox(new QDoubleSpinBox(this))
+    , m_s7GammaSpinBox(new QDoubleSpinBox(this))
+    , m_s7PowerSpinBox(new QDoubleSpinBox(this))
+    , m_rExposureSpinBox(new QDoubleSpinBox(this))
+    , m_rRedGainSpinBox(new QDoubleSpinBox(this))
+    , m_rBlueGainSpinBox(new QDoubleSpinBox(this))
     , m_rLumaNoiseReductionSpinBox(new QSpinBox(this))
     , m_chromaNoiseReductionSpinBox(new QSpinBox(this))
     , m_transitionCurveWidget(new TransitionCurveWidget(this))
     , m_previewZoomSpinBox(new QSpinBox(this))
 {
-    setWindowTitle(tr("SuperCCD RAF to DNG Converter v%1").arg(QString::fromLatin1(APP_VERSION_STRING)));
-    resize(900, 760);
+    setWindowTitle(tr("SuperCCD S3/S5 Pro RAW Converter v%1").arg(QString::fromLatin1(APP_VERSION_STRING)));
+    resize(1380, 840);
     setAcceptDrops(true);
 
     QWidget *central = new QWidget(this);
@@ -468,9 +492,30 @@ MainWindow::MainWindow(QWidget *parent)
     m_previewWindow->setWindowTitle(tr("Preview"));
     m_previewWindow->setMinimumSize(520, 360);
     m_previewWindow->resize(1000, 760);
-    QVBoxLayout *previewWindowLayout = new QVBoxLayout(m_previewWindow);
-    previewWindowLayout->setContentsMargins(0, 0, 0, 0);
-    previewWindowLayout->addWidget(m_previewScrollArea);
+    m_previewWindowLayout = new QVBoxLayout(m_previewWindow);
+    m_previewWindowLayout->setContentsMargins(0, 0, 0, 0);
+    m_previewWindow->hide();
+
+    // Configure segmented S+R / S / R channel mode buttons
+    m_channelModeGroup->setExclusive(true);
+    for (QPushButton *btn : {m_channelMergedButton, m_channelSButton, m_channelRButton}) {
+        btn->setCheckable(true);
+        btn->setStyleSheet(QStringLiteral(
+            "QPushButton { padding: 4px 10px; font-weight: bold; }"
+            "QPushButton:checked { background: #2d6fb8; color: #ffffff; border: 1px solid #4d8fd8; border-radius: 3px; }"));
+    }
+    m_channelModeGroup->addButton(m_channelMergedButton, static_cast<int>(superccd::SrChannelMode::Merged));
+    m_channelModeGroup->addButton(m_channelSButton, static_cast<int>(superccd::SrChannelMode::SOnly));
+    m_channelModeGroup->addButton(m_channelRButton, static_cast<int>(superccd::SrChannelMode::ROnly));
+    m_channelMergedButton->setChecked(true);
+    m_channelMergedButton->setToolTip(
+        tr("View and edit the combined S + R image. Individual S and R channel edits are preserved and blended together."));
+    m_channelSButton->setToolTip(
+        tr("View and independently edit the S (standard exposure) channel without changing R or Merged settings."));
+    m_channelRButton->setToolTip(
+        tr("View and independently edit the R (highlight recovery) channel without changing S or Merged settings."));
+    m_resetChannelButton->setToolTip(
+        tr("Reset develop controls for the currently selected channel only."));
 
     m_exposureToolsWindow->hide();
     m_showExposureToolsCheckBox->setToolTip(
@@ -484,6 +529,55 @@ MainWindow::MainWindow(QWidget *parent)
     QLabel *warmupNoteLabel = new QLabel(
         tr("Note: the first preview or conversion for a RAF file is slower because the app has to decode and cache the raw data."),
         this);
+    m_srBlendFormulaCombo->addItem(
+        tr("Smooth Curve (Default)"), static_cast<int>(superccd::SrBlendFormula::SmoothCurve));
+    m_srBlendFormulaCombo->addItem(
+        tr("s7raw Easy: modified Type 1"), static_cast<int>(superccd::SrBlendFormula::S7Easy));
+    m_srBlendFormulaCombo->addItem(
+        tr("s7raw Simple: (1-m)Vs + m*Vr^(1/g)"), static_cast<int>(superccd::SrBlendFormula::S7Simple));
+    m_srBlendFormulaCombo->addItem(
+        tr("s7raw Type 1: (1-2mL^n)Vs + 8mL^n*Vr^(1/g)"), static_cast<int>(superccd::SrBlendFormula::S7Type1));
+    m_srBlendFormulaCombo->addItem(
+        tr("s7raw Type 2: (1-m)Vs + Vr^(1/g)*n"), static_cast<int>(superccd::SrBlendFormula::S7Type2));
+    m_srBlendFormulaCombo->addItem(
+        tr("s7raw Linear: (Vs<m)? Vs : Vr*16*n"), static_cast<int>(superccd::SrBlendFormula::S7Linear));
+    m_srBlendFormulaCombo->setToolTip(
+        tr("Select how S and R photosites are blended in Merged mode.\n"
+           "Includes SuperCCD's default calibrated curve and all 5 classic s7raw SR blend equations."));
+
+    m_s7MixSlider->setRange(0, 100);
+    m_s7MixSlider->setValue(50);
+    m_s7MixSlider->setToolTip(
+        tr("s7raw SR Mix parameter (m, 0.00 to 1.00).\n"
+           "Controls mix ratio (Simple/Type 1/Type 2/Easy) or S->R switch threshold (Linear)."));
+    m_s7MixSpinBox->setRange(0.0, 1.0);
+    m_s7MixSpinBox->setSingleStep(0.02);
+    m_s7MixSpinBox->setDecimals(2);
+    m_s7MixSpinBox->setValue(0.50);
+    m_s7MixSpinBox->setFixedWidth(72);
+
+    m_s7GammaSlider->setRange(50, 400);
+    m_s7GammaSlider->setValue(220);
+    m_s7GammaSlider->setToolTip(
+        tr("s7raw SR Gamma parameter (g, 0.50 to 4.00).\n"
+           "Applies Vr^(1/g) tone compression to R highlights (used by Simple, Type 1, Type 2, Easy)."));
+    m_s7GammaSpinBox->setRange(0.50, 4.00);
+    m_s7GammaSpinBox->setSingleStep(0.05);
+    m_s7GammaSpinBox->setDecimals(2);
+    m_s7GammaSpinBox->setValue(2.20);
+    m_s7GammaSpinBox->setFixedWidth(72);
+
+    m_s7PowerSlider->setRange(10, 400);
+    m_s7PowerSlider->setValue(100);
+    m_s7PowerSlider->setToolTip(
+        tr("s7raw SR Power / Coefficient parameter (n, 0.10 to 4.00).\n"
+           "Luminance exponent L^n (Type 1, Easy) or R multiplier (Type 2, Linear)."));
+    m_s7PowerSpinBox->setRange(0.10, 4.00);
+    m_s7PowerSpinBox->setSingleStep(0.05);
+    m_s7PowerSpinBox->setDecimals(2);
+    m_s7PowerSpinBox->setValue(1.00);
+    m_s7PowerSpinBox->setFixedWidth(72);
+
     m_rTransitionStartSlider->setRange(0, 100);
     m_rTransitionStartSlider->setValue(kDefaultStartSliderValue);
     m_rTransitionStartSlider->setToolTip(
@@ -506,6 +600,48 @@ MainWindow::MainWindow(QWidget *parent)
     m_rTransitionSmoothnessSlider->setToolTip(
         tr("Eases the shape of the merge: 0 = a straight line, 100 = a sharp "
            "exponential ramp that approaches a 90 degree shoulder."));
+    m_rMixStrengthSlider->setRange(0, 100);
+    m_rMixStrengthSlider->setValue(100);
+    m_rMixStrengthSlider->setToolTip(
+        tr("Maximum weight of the R channel in merged highlights (0-100%). "
+           "100% hands highlights fully over to R; lower values blend R more gently "
+           "while keeping more of S."));
+    m_rMixStrengthSpinBox->setRange(0, 100);
+    m_rMixStrengthSpinBox->setValue(100);
+    m_rMixStrengthSpinBox->setSuffix(QStringLiteral("%"));
+    m_rMixStrengthSpinBox->setSingleStep(1);
+    m_rExposureSlider->setRange(-200, 200);
+    m_rExposureSlider->setValue(0);
+    m_rExposureSlider->setToolTip(
+        tr("Manual exposure offset for the R channel relative to S (-2.00 to +2.00 EV). "
+           "Negative values compress recovered highlights; positive values brighten R highlights."));
+    m_rExposureSpinBox->setRange(-2.0, 2.0);
+    m_rExposureSpinBox->setValue(0.0);
+    m_rExposureSpinBox->setDecimals(2);
+    m_rExposureSpinBox->setSingleStep(0.05);
+    m_rExposureSpinBox->setSuffix(QStringLiteral(" EV"));
+    m_rExposureSpinBox->setLocale(QLocale::C);
+    m_rRedGainSlider->setRange(50, 150);
+    m_rRedGainSlider->setValue(100);
+    m_rRedGainSlider->setToolTip(
+        tr("Fine red-channel gain multiplier for the R photosites only (0.50-1.50). "
+           "Corrects warm/magenta or cyan color casts in recovered R highlights without affecting S."));
+    m_rRedGainSpinBox->setRange(0.50, 1.50);
+    m_rRedGainSpinBox->setValue(1.00);
+    m_rRedGainSpinBox->setDecimals(2);
+    m_rRedGainSpinBox->setSingleStep(0.01);
+    m_rRedGainSpinBox->setLocale(QLocale::C);
+    m_rBlueGainSlider->setRange(50, 150);
+    m_rBlueGainSlider->setValue(100);
+    m_rBlueGainSlider->setToolTip(
+        tr("Fine blue-channel gain multiplier for the R photosites only (0.50-1.50). "
+           "Corrects blue/yellow color casts in recovered R highlights without affecting S."));
+    m_rBlueGainSpinBox->setRange(0.50, 1.50);
+    m_rBlueGainSpinBox->setValue(1.00);
+    m_rBlueGainSpinBox->setDecimals(2);
+    m_rBlueGainSpinBox->setSingleStep(0.01);
+    m_rBlueGainSpinBox->setLocale(QLocale::C);
+
     m_rLumaNoiseReductionSlider->setRange(0, 100);
     m_rLumaNoiseReductionSlider->setValue(0);
     m_rLumaNoiseReductionSlider->setToolTip(
@@ -548,6 +684,14 @@ MainWindow::MainWindow(QWidget *parent)
            "preview and JPEG/TIFF preview exports, not DNG."));
     m_autoPreviewCheckBox->setChecked(kDefaultAutoPreview);
     m_exportPlaneImagesCheckBox->setChecked(false);
+    m_nativeSuperCcdExportCheckBox->setChecked(appSettings().value(
+        QStringLiteral("export/nativeSuperCcdDng"), true).toBool());
+    m_nativeSuperCcdExportCheckBox->setToolTip(
+        tr("Export merged S+R data in the native 45-degree staggered Super CCD DNG layout "
+           "(CFALayout = 2, DefaultScale = 1x2) instead of the rotated 6 MP Bayer canvas. "
+           "Raw developers that natively understand Super CCD (such as RawTherapee, "
+           "Lightroom/ACR, Iridient, and LibRaw) open it upright with no manual -45 degree "
+           "rotation or cropping."));
     m_fileList->setSelectionMode(QAbstractItemView::SingleSelection);
     m_fileList->setIconSize(QSize(96, 96));
     m_fileList->setUniformItemSizes(false);
@@ -575,6 +719,8 @@ MainWindow::MainWindow(QWidget *parent)
     // difference between the Exposure slider feeling sluggish and
     // feeling responsive while the scopes window is open.
     m_exposureScopeTimer->setInterval(75);
+    m_settingsSaveTimer->setSingleShot(true);
+    m_settingsSaveTimer->setInterval(400);
     warmupNoteLabel->setWordWrap(true);
     warmupNoteLabel->setStyleSheet(QStringLiteral("color:#808080;"));
 
@@ -631,41 +777,111 @@ MainWindow::MainWindow(QWidget *parent)
     fileButtonsLayout->addWidget(removeAllFilesButton);
     fileButtonsLayout->addStretch();
 
+    QHBoxLayout *outputFolderLayout = new QHBoxLayout;
+    outputFolderLayout->addWidget(m_outputFolder, 1);
+    outputFolderLayout->addWidget(selectFolderButton);
+
     QHBoxLayout *convertButtonsLayout = new QHBoxLayout;
     convertButtonsLayout->addWidget(m_convertCurrentButton);
     convertButtonsLayout->addWidget(m_convertAllButton);
-    convertButtonsLayout->addWidget(m_exportRafButton);
-    convertButtonsLayout->addWidget(m_exportAllRafButton);
-    convertButtonsLayout->addWidget(m_exportPlaneImagesCheckBox);
+    convertButtonsLayout->addWidget(m_exportPreviewButton);
     convertButtonsLayout->addStretch();
 
+    QHBoxLayout *exportOptionsLayout = new QHBoxLayout;
+    exportOptionsLayout->addWidget(m_nativeSuperCcdExportCheckBox);
+    exportOptionsLayout->addWidget(m_exportPlaneImagesCheckBox);
+    exportOptionsLayout->addStretch();
+
+    m_f200RafRow = new QWidget(this);
+    QHBoxLayout *f200RafLayout = new QHBoxLayout(m_f200RafRow);
+    f200RafLayout->setContentsMargins(0, 0, 0, 0);
+    f200RafLayout->addWidget(m_exportRafButton);
+    f200RafLayout->addWidget(m_exportAllRafButton);
+    f200RafLayout->addStretch();
+    m_f200RafRow->setVisible(false);
+
     QVBoxLayout *leftLayout = new QVBoxLayout;
+    leftLayout->setContentsMargins(4, 4, 4, 4);
     leftLayout->addLayout(fileButtonsLayout);
     leftLayout->addWidget(m_fileList, 1);
+    QLabel *outputFolderLabel = new QLabel(tr("Output folder:"), this);
+    leftLayout->addWidget(outputFolderLabel);
+    leftLayout->addLayout(outputFolderLayout);
     leftLayout->addLayout(convertButtonsLayout);
+    leftLayout->addLayout(exportOptionsLayout);
+    leftLayout->addWidget(m_f200RafRow);
+    leftLayout->addWidget(warmupNoteLabel);
 
     // Transition controls group box (collapsible via the group's built-in checkable title)
-    QGroupBox *transitionGroup = new QGroupBox(tr("Transition Settings"), this);
+    QGroupBox *transitionGroup = new QGroupBox(tr("S -> R Transition && R Plane"), this);
+    m_transitionGroup = transitionGroup;
     transitionGroup->setCheckable(true);
     const bool transitionExpandedDefault = true;
     transitionGroup->setChecked(appSettings().value(
         QStringLiteral("ui/transitionGroupExpanded"), transitionExpandedDefault).toBool());
     QFormLayout *transitionLayout = new QFormLayout(transitionGroup);
 
+    transitionLayout->addRow(tr("Blend formula:"), m_srBlendFormulaCombo);
+
+    m_smoothCurveParamsWidget = new QWidget(transitionGroup);
+    QFormLayout *smoothCurveLayout = new QFormLayout(m_smoothCurveParamsWidget);
+    smoothCurveLayout->setContentsMargins(0, 0, 0, 0);
+
     QHBoxLayout *startLayout = new QHBoxLayout;
     startLayout->addWidget(m_rTransitionStartSlider, 1);
     startLayout->addWidget(m_rTransitionStartSpinBox, 0);
-    transitionLayout->addRow(tr("Merge start:"), startLayout);
+    smoothCurveLayout->addRow(tr("Merge start:"), startLayout);
 
     QHBoxLayout *delayLayout = new QHBoxLayout;
     delayLayout->addWidget(m_rTransitionDelaySlider, 1);
     delayLayout->addWidget(m_rTransitionDelaySpinBox, 0);
-    transitionLayout->addRow(tr("Transition width:"), delayLayout);
+    smoothCurveLayout->addRow(tr("Transition width:"), delayLayout);
 
     QHBoxLayout *smoothnessLayout = new QHBoxLayout;
     smoothnessLayout->addWidget(m_rTransitionSmoothnessSlider, 1);
     smoothnessLayout->addWidget(m_rTransitionSmoothnessSpinBox, 0);
-    transitionLayout->addRow(tr("Smoothness:"), smoothnessLayout);
+    smoothCurveLayout->addRow(tr("Smoothness:"), smoothnessLayout);
+
+    QHBoxLayout *rMixLayout = new QHBoxLayout;
+    rMixLayout->addWidget(m_rMixStrengthSlider, 1);
+    rMixLayout->addWidget(m_rMixStrengthSpinBox, 0);
+    smoothCurveLayout->addRow(tr("R mix strength:"), rMixLayout);
+    transitionLayout->addRow(m_smoothCurveParamsWidget);
+
+    m_s7BlendParamsWidget = new QWidget(transitionGroup);
+    QFormLayout *s7BlendLayout = new QFormLayout(m_s7BlendParamsWidget);
+    s7BlendLayout->setContentsMargins(0, 0, 0, 0);
+
+    QHBoxLayout *s7MixLayout = new QHBoxLayout;
+    s7MixLayout->addWidget(m_s7MixSlider, 1);
+    s7MixLayout->addWidget(m_s7MixSpinBox, 0);
+    s7BlendLayout->addRow(tr("SR Mix (m):"), s7MixLayout);
+
+    QHBoxLayout *s7GammaLayout = new QHBoxLayout;
+    s7GammaLayout->addWidget(m_s7GammaSlider, 1);
+    s7GammaLayout->addWidget(m_s7GammaSpinBox, 0);
+    s7BlendLayout->addRow(tr("SR Gamma (g):"), s7GammaLayout);
+
+    QHBoxLayout *s7PowerLayout = new QHBoxLayout;
+    s7PowerLayout->addWidget(m_s7PowerSlider, 1);
+    s7PowerLayout->addWidget(m_s7PowerSpinBox, 0);
+    s7BlendLayout->addRow(tr("SR Power (n):"), s7PowerLayout);
+    transitionLayout->addRow(m_s7BlendParamsWidget);
+
+    QHBoxLayout *rExposureLayout = new QHBoxLayout;
+    rExposureLayout->addWidget(m_rExposureSlider, 1);
+    rExposureLayout->addWidget(m_rExposureSpinBox, 0);
+    transitionLayout->addRow(tr("R exposure:"), rExposureLayout);
+
+    QHBoxLayout *rRedGainLayout = new QHBoxLayout;
+    rRedGainLayout->addWidget(m_rRedGainSlider, 1);
+    rRedGainLayout->addWidget(m_rRedGainSpinBox, 0);
+    transitionLayout->addRow(tr("R red balance:"), rRedGainLayout);
+
+    QHBoxLayout *rBlueGainLayout = new QHBoxLayout;
+    rBlueGainLayout->addWidget(m_rBlueGainSlider, 1);
+    rBlueGainLayout->addWidget(m_rBlueGainSpinBox, 0);
+    transitionLayout->addRow(tr("R blue balance:"), rBlueGainLayout);
 
     QHBoxLayout *lumaNRLayout = new QHBoxLayout;
     lumaNRLayout->addWidget(m_rLumaNoiseReductionSlider, 1);
@@ -713,10 +929,13 @@ MainWindow::MainWindow(QWidget *parent)
         }
     };
 
-    connect(transitionGroup, &QGroupBox::toggled, this, [setTransitionChildrenVisible,
+    connect(transitionGroup, &QGroupBox::toggled, this, [this, setTransitionChildrenVisible,
                                                          updateTransitionGroupHeight](bool checked) {
         appSettings().setValue(QStringLiteral("ui/transitionGroupExpanded"), checked);
         setTransitionChildrenVisible(checked);
+        if (checked) {
+            updateBlendFormulaUi();
+        }
         updateTransitionGroupHeight(checked);
     });
 
@@ -724,15 +943,24 @@ MainWindow::MainWindow(QWidget *parent)
     updateTransitionGroupHeight(transitionGroup->isChecked());
     if (!transitionGroup->isChecked()) {
         setTransitionChildrenVisible(false);
+    } else {
+        updateBlendFormulaUi();
     }
 
-    // Preview controls group box (wrapped in scrollable area)
-    QGroupBox *previewGroup = new QGroupBox(tr("Preview Controls"), this);
+    // Preview controls group box
+    QGroupBox *previewGroup = new QGroupBox(tr("Channel Develop"), this);
     QFormLayout *previewControlsLayout = new QFormLayout(previewGroup);
 
-    // First control: toggle that shows or hides the floating Exposure Tools
-    // window (Histogram, Waveform).
-    previewControlsLayout->addRow(m_showExposureToolsCheckBox);
+    // Highlighted banner showing which channel's independent settings are being edited
+    m_activeChannelBanner->setStyleSheet(QStringLiteral(
+        "padding: 4px 8px; border-radius: 3px; font-weight: bold;"));
+    {
+        QHBoxLayout *bannerRow = new QHBoxLayout;
+        bannerRow->setContentsMargins(0, 0, 0, 0);
+        bannerRow->addWidget(m_activeChannelBanner, 1);
+        bannerRow->addWidget(m_resetChannelButton, 0);
+        previewControlsLayout->addRow(bannerRow);
+    }
 
     previewControlsLayout->addRow(tr("Method:"), m_previewMethodRow);
 
@@ -858,9 +1086,9 @@ MainWindow::MainWindow(QWidget *parent)
     addDevelopControl(Develop::ReconstructThreshold, "developReconstructThreshold",
                       tr("Threshold:"),
                       tr("How close to the measured sensor ceiling, in percent, the repair "
-                         "begins. Lower it if pink edges remain; raise it if bright "
+                         "begins. Lower it if pink or blue edges remain; raise it if bright "
                          "colors near the ceiling lose saturation."),
-                      80, 99, 92, 1.0, 0, highlightLayout);
+                      50, 99, 92, 1.0, 0, highlightLayout);
     addDevelopControl(Develop::ReconstructNeutralize, "developReconstructNeutralize",
                       tr("Neutralize:"),
                       tr("How far areas with two or more saturated channels go toward "
@@ -903,22 +1131,18 @@ MainWindow::MainWindow(QWidget *parent)
     addNoiseRow(tr("Noise (luma):"), m_lumaNoiseReductionSlider, m_lumaNoiseReductionSpinBox);
     addNoiseRow(tr("Noise (color):"), m_chromaNoiseReductionSlider, m_chromaNoiseReductionSpinBox);
 
-    previewControlsLayout->addRow(tr("Rotation:"), m_previewRotationCombo);
-    
-    QHBoxLayout *zoomLayout = new QHBoxLayout;
-    zoomLayout->addWidget(m_previewZoomSlider, 1);
-    zoomLayout->addWidget(m_previewZoomSpinBox, 0);
-    previewControlsLayout->addRow(tr("Zoom:"), zoomLayout);
-    
     previewControlsLayout->addRow(m_correctPreviewOutliersCheckBox);
 
+    m_f200DefectsSection = new QWidget(this);
+    QVBoxLayout *f200DefectsLayout = new QVBoxLayout(m_f200DefectsSection);
+    f200DefectsLayout->setContentsMargins(0, 0, 0, 0);
     m_removeDefectsCheckBox = new QCheckBox(tr("Remove dead pixels (F200EXR)"), this);
     m_removeDefectsCheckBox->setChecked(true);
     m_removeDefectsCheckBox->setToolTip(
         tr("Replaces dead and hot photosites from their neighbours before demosaicing: "
            "the ones in the saved map of this camera body, and clear cases found on the "
            "shot. Also applies to EXR DR DNGs."));
-    previewControlsLayout->addRow(m_removeDefectsCheckBox);
+    f200DefectsLayout->addWidget(m_removeDefectsCheckBox);
     m_markDefectButton = new QPushButton(tr("Mark dead pixel"), this);
     m_markDefectButton->setCheckable(true);
     m_markDefectButton->setToolTip(
@@ -938,71 +1162,111 @@ MainWindow::MainWindow(QWidget *parent)
         row->addWidget(m_learnDefectsButton);
         row->addWidget(m_clearDefectsButton);
         row->addStretch();
-        previewControlsLayout->addRow(row);
+        f200DefectsLayout->addLayout(row);
     }
+    m_f200DefectsSection->setVisible(false);
+    previewControlsLayout->addRow(m_f200DefectsSection);
     previewControlsLayout->addRow(m_autoPreviewCheckBox);
-
-    // Wrap preview group in scrollable area - constrain height to ~2 sliders tall
-    QScrollArea *previewScrollArea = new QScrollArea(this);
-    previewScrollArea->setWidget(previewGroup);
-    previewScrollArea->setWidgetResizable(true);
-    previewScrollArea->setFrameShape(QFrame::NoFrame);
-    previewScrollArea->setMinimumHeight(60);  // About 2 slider rows tall
-    previewScrollArea->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    previewControlsLayout->addRow(m_showExposureToolsCheckBox);
 
     // Make transition group prefer its natural size horizontally, but allow
-    // it to shrink vertically (so it can fully collapse when toggled off
-    // instead of keeping the platform's empty frame area).
+    // it to shrink vertically when collapsed.
     transitionGroup->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
 
-    QHBoxLayout *outputFolderLayout = new QHBoxLayout;
-    outputFolderLayout->addWidget(m_outputFolder);
-    outputFolderLayout->addWidget(selectFolderButton);
+    // Center pane: docked live preview with channel selector & zoom toolbar
+    QWidget *centerContainer = new QWidget(this);
+    QVBoxLayout *centerLayout = new QVBoxLayout(centerContainer);
+    centerLayout->setContentsMargins(4, 4, 4, 4);
+    centerLayout->setSpacing(4);
 
-    QFormLayout *optionsLayout = new QFormLayout;
-    optionsLayout->addRow(tr("Output folder:"), outputFolderLayout);
-    optionsLayout->addRow(transitionGroup);
-    optionsLayout->addRow(previewScrollArea);
+    QHBoxLayout *previewTopBar = new QHBoxLayout;
+    previewTopBar->setContentsMargins(0, 0, 0, 0);
+    previewTopBar->setSpacing(4);
+    previewTopBar->addWidget(m_channelMergedButton);
+    previewTopBar->addWidget(m_channelSButton);
+    previewTopBar->addWidget(m_channelRButton);
+    previewTopBar->addSpacing(8);
+    previewTopBar->addWidget(new QLabel(tr("Zoom:"), this));
+    m_previewZoomSlider->setMaximumWidth(140);
+    previewTopBar->addWidget(m_previewZoomSlider);
+    previewTopBar->addWidget(m_previewZoomSpinBox);
+    previewTopBar->addWidget(m_previewRotationCombo);
+    previewTopBar->addStretch();
+    previewTopBar->addWidget(m_previewButton);
+    QPushButton *showExposureToolsButton = new QPushButton(tr("Scopes"), this);
+    previewTopBar->addWidget(showExposureToolsButton);
+    previewTopBar->addWidget(m_dockPreviewButton);
+    centerLayout->addLayout(previewTopBar);
+
+    m_previewDockHost = new QWidget(this);
+    m_previewDockLayout = new QVBoxLayout(m_previewDockHost);
+    m_previewDockLayout->setContentsMargins(0, 0, 0, 0);
+    m_previewDockLayout->addWidget(m_previewScrollArea, 1);
+
+    m_previewPoppedOutBanner = new QWidget(this);
+    QVBoxLayout *poppedLayout = new QVBoxLayout(m_previewPoppedOutBanner);
+    poppedLayout->addStretch();
+    QLabel *poppedLabel = new QLabel(tr("Preview is open in a separate window."), this);
+    poppedLabel->setAlignment(Qt::AlignCenter);
+    poppedLayout->addWidget(poppedLabel);
+    QPushButton *reDockButton = new QPushButton(tr("Dock Preview Back Here"), this);
+    connect(reDockButton, &QPushButton::clicked, this, &MainWindow::togglePreviewDocked);
+    poppedLayout->addWidget(reDockButton, 0, Qt::AlignCenter);
+    poppedLayout->addStretch();
+    m_previewPoppedOutBanner->setVisible(false);
+    m_previewDockLayout->addWidget(m_previewPoppedOutBanner, 1);
+
+    centerLayout->addWidget(m_previewDockHost, 1);
+    centerContainer->setMinimumWidth(460);
+
+    // Right pane: entire controls column sits in a single smooth scroll area
+    // so Transition Settings never squishes Channel Develop controls.
+    QWidget *rightScrollContent = new QWidget(this);
+    QVBoxLayout *rightScrollLayout = new QVBoxLayout(rightScrollContent);
+    rightScrollLayout->setContentsMargins(4, 4, 4, 4);
+    rightScrollLayout->setSpacing(6);
 
     QHBoxLayout *presetLayout = new QHBoxLayout;
     presetLayout->setContentsMargins(0, 0, 0, 0);
     presetLayout->setSpacing(4);
+    presetLayout->addWidget(new QLabel(tr("Preset:"), this));
     presetLayout->addWidget(m_presetCombo, 1);
     presetLayout->addWidget(m_savePresetButton);
     presetLayout->addWidget(m_resetPresetButton);
-    optionsLayout->addRow(tr("Preset:"), presetLayout);
+    rightScrollLayout->addLayout(presetLayout);
+    rightScrollLayout->addWidget(transitionGroup);
+    rightScrollLayout->addWidget(previewGroup);
+    rightScrollLayout->addStretch();
 
-    QVBoxLayout *rightLayout = new QVBoxLayout;
-    rightLayout->addLayout(optionsLayout);
-    QHBoxLayout *previewButtonsLayout = new QHBoxLayout;
-    previewButtonsLayout->addWidget(m_showPreviewButton);
-    previewButtonsLayout->addWidget(m_previewButton);
-    previewButtonsLayout->addWidget(m_exportPreviewButton);
-    QPushButton *showExposureToolsButton = new QPushButton(tr("Show Exposure Tools"), this);
-    previewButtonsLayout->addWidget(showExposureToolsButton);
-    rightLayout->addLayout(previewButtonsLayout);
-    rightLayout->addWidget(warmupNoteLabel);
+    QScrollArea *rightScrollArea = new QScrollArea(this);
+    rightScrollArea->setWidget(rightScrollContent);
+    rightScrollArea->setWidgetResizable(true);
+    rightScrollArea->setFrameShape(QFrame::NoFrame);
+    rightScrollArea->setMinimumWidth(390);
 
-    // Create container widgets for the splitter
+    // Create container widgets for the 3-pane splitter: Files | Preview | Controls
     QWidget *leftContainer = new QWidget(this);
     leftContainer->setLayout(leftLayout);
-    QWidget *rightContainer = new QWidget(this);
-    rightContainer->setLayout(rightLayout);
-    rightContainer->setMinimumWidth(460);
-    
+    leftContainer->setMinimumWidth(250);
+
     QSplitter *topSplitter = new QSplitter(Qt::Horizontal, this);
     topSplitter->addWidget(leftContainer);
-    topSplitter->addWidget(rightContainer);
-    
-    // Set initial sizes with RAF list getting more space
+    topSplitter->addWidget(centerContainer);
+    topSplitter->addWidget(rightScrollArea);
+
     QList<int> splitterSizes;
-    splitterSizes.append(460);
-    splitterSizes.append(460);
+    splitterSizes.append(270);
+    splitterSizes.append(690);
+    splitterSizes.append(410);
     topSplitter->setSizes(splitterSizes);
-    topSplitter->setStretchFactor(0, 2);  // RAF list gets more stretch
-    topSplitter->setStretchFactor(1, 1);  // Controls gets less stretch
+    topSplitter->setStretchFactor(0, 1);
+    topSplitter->setStretchFactor(1, 3);
+    topSplitter->setStretchFactor(2, 1);
     topSplitter->setCollapsible(0, false);
     topSplitter->setCollapsible(1, false);
+    topSplitter->setCollapsible(2, false);
+
+    m_showPreviewButton->setVisible(false);
 
     QVBoxLayout *mainLayout = new QVBoxLayout;
     mainLayout->addWidget(topSplitter, 1);
@@ -1017,10 +1281,18 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_convertAllButton, &QPushButton::clicked, this, &MainWindow::onConvertAll);
     connect(m_exportRafButton, &QPushButton::clicked, this, [this]() { onExportRaf(false); });
     connect(m_exportAllRafButton, &QPushButton::clicked, this, [this]() { onExportRaf(true); });
+    connect(m_nativeSuperCcdExportCheckBox, &QCheckBox::toggled, this, [](bool checked) {
+        appSettings().setValue(QStringLiteral("export/nativeSuperCcdDng"), checked);
+    });
     m_exportRafButton->setToolTip(tr("Save the selected FinePix F200EXR RAW as a RAF (S200EXR format), "
                                      "with EXIF and preview from the camera JPEG of the same shot."));
     m_exportAllRafButton->setToolTip(tr("Save every FinePix F200EXR RAW in the list as a RAF."));
     connect(m_showPreviewButton, &QPushButton::clicked, this, &MainWindow::showPreviewWindow);
+    connect(m_dockPreviewButton, &QPushButton::clicked, this, &MainWindow::togglePreviewDocked);
+    connect(m_resetChannelButton, &QPushButton::clicked, this, &MainWindow::onResetCurrentChannelClicked);
+    connect(m_channelModeGroup, &QButtonGroup::idClicked, this, [this](int id) {
+        switchChannelMode(static_cast<superccd::SrChannelMode>(id));
+    });
     connect(m_previewButton, &QPushButton::clicked, this, &MainWindow::onUpdatePreview);
     connect(m_exportPreviewButton, &QPushButton::clicked, this, &MainWindow::onExportPreview);
     connect(showExposureToolsButton, &QPushButton::clicked, this, [this]() {
@@ -1042,6 +1314,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_exposureToolsWindow->meterVisibleAreaCheckBox(), &QCheckBox::toggled,
             this, [this](bool) { pushExposureToolsFromCache(); });
     connect(m_fileList, &QListWidget::currentRowChanged, this, [this](int row) {
+        flushPendingImageSettingsSave();
         m_whiteBalancePickerButton->setChecked(false);
         updateImageControls();
         if (row >= 0) {
@@ -1070,17 +1343,48 @@ MainWindow::MainWindow(QWidget *parent)
             &QTimer::timeout,
             this,
             &MainWindow::pushExposureToolsFromCache);
+    connect(m_settingsSaveTimer,
+            &QTimer::timeout,
+            this,
+            &MainWindow::flushPendingImageSettingsSave);
     // The preview is expensive to render, so only queue an auto-preview
-    // update once the user has finished dragging the slider. The curve
-    // widget and the spinbox still update live via the valueChanged
-    // connections below.
-    connect(m_rTransitionStartSlider, &QSlider::sliderReleased, this, [this]() {
+    // update once the user has finished dragging the slider. When viewing
+    // Merged with independent S/R channel edits, the blend curve updates live
+    // in the dual-channel renderer without needing a scene rebuild at all.
+    const auto handleTransitionReleased = [this]() {
+        const QListWidgetItem *current = m_fileList->currentItem();
+        const bool liveDual = current &&
+            m_lastPreviewedInputPath == listItemPath(current) &&
+            !SuperCCDProcessor::isF200ExrRaw(m_lastPreviewedInputPath) &&
+            m_activeChannelMode == superccd::SrChannelMode::Merged &&
+            usesDualChannelBlend() && m_sScene && m_rScene;
+        if (liveDual) {
+            markPresetModified();
+            updatePreviewDisplay(true);
+        } else {
+            queueAutoPreview();
+        }
+    };
+    connect(m_srBlendFormulaCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this, handleTransitionReleased](int) {
+        updateBlendFormulaUi();
+        updateTransitionCurve();
+        handleTransitionReleased();
+    });
+    connect(m_rTransitionStartSlider, &QSlider::sliderReleased, this, handleTransitionReleased);
+    connect(m_rTransitionDelaySlider, &QSlider::sliderReleased, this, handleTransitionReleased);
+    connect(m_rTransitionSmoothnessSlider, &QSlider::sliderReleased, this, handleTransitionReleased);
+    connect(m_rMixStrengthSlider, &QSlider::sliderReleased, this, handleTransitionReleased);
+    connect(m_s7MixSlider, &QSlider::sliderReleased, this, handleTransitionReleased);
+    connect(m_s7GammaSlider, &QSlider::sliderReleased, this, handleTransitionReleased);
+    connect(m_s7PowerSlider, &QSlider::sliderReleased, this, handleTransitionReleased);
+    connect(m_rExposureSlider, &QSlider::sliderReleased, this, [this]() {
         queueAutoPreview();
     });
-    connect(m_rTransitionDelaySlider, &QSlider::sliderReleased, this, [this]() {
+    connect(m_rRedGainSlider, &QSlider::sliderReleased, this, [this]() {
         queueAutoPreview();
     });
-    connect(m_rTransitionSmoothnessSlider, &QSlider::sliderReleased, this, [this]() {
+    connect(m_rBlueGainSlider, &QSlider::sliderReleased, this, [this]() {
         queueAutoPreview();
     });
     connect(m_rLumaNoiseReductionSlider, &QSlider::sliderReleased, this, [this]() {
@@ -1092,30 +1396,24 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_lumaNoiseReductionSlider, &QSlider::sliderReleased, this, [this]() {
         queueAutoPreview();
     });
-    // Keep the visual merge curve in sync with the sliders.
-    connect(m_rTransitionStartSlider, &QSlider::valueChanged, this, [this](int) {
-        m_transitionCurveWidget->setParameters(
-            mergeStartFromSlider(m_rTransitionStartSlider->value()),
-            m_rTransitionDelaySlider->value() / 100.0,
-            m_rTransitionSmoothnessSlider->value() / 100.0);
-    });
-    connect(m_rTransitionDelaySlider, &QSlider::valueChanged, this, [this](int) {
-        m_transitionCurveWidget->setParameters(
-            mergeStartFromSlider(m_rTransitionStartSlider->value()),
-            m_rTransitionDelaySlider->value() / 100.0,
-            m_rTransitionSmoothnessSlider->value() / 100.0);
-    });
-    connect(m_rTransitionSmoothnessSlider, &QSlider::valueChanged, this, [this](int) {
-        m_transitionCurveWidget->setParameters(
-            mergeStartFromSlider(m_rTransitionStartSlider->value()),
-            m_rTransitionDelaySlider->value() / 100.0,
-            m_rTransitionSmoothnessSlider->value() / 100.0);
-    });
+    // Keep the visual merge curve in sync with the sliders, and update dual-channel
+    // previews live while dragging.
+    const auto handleTransitionChanged = [this](int) {
+        updateTransitionCurve();
+        if (m_activeChannelMode == superccd::SrChannelMode::Merged &&
+            usesDualChannelBlend() && m_sScene && m_rScene && m_scene) {
+            updatePreviewDisplay(true);
+        }
+    };
+    connect(m_rTransitionStartSlider, &QSlider::valueChanged, this, handleTransitionChanged);
+    connect(m_rTransitionDelaySlider, &QSlider::valueChanged, this, handleTransitionChanged);
+    connect(m_rTransitionSmoothnessSlider, &QSlider::valueChanged, this, handleTransitionChanged);
+    connect(m_rMixStrengthSlider, &QSlider::valueChanged, this, handleTransitionChanged);
+    connect(m_s7MixSlider, &QSlider::valueChanged, this, handleTransitionChanged);
+    connect(m_s7GammaSlider, &QSlider::valueChanged, this, handleTransitionChanged);
+    connect(m_s7PowerSlider, &QSlider::valueChanged, this, handleTransitionChanged);
     // Prime the curve with the initial slider values.
-    m_transitionCurveWidget->setParameters(
-        mergeStartFromSlider(m_rTransitionStartSlider->value()),
-        m_rTransitionDelaySlider->value() / 100.0,
-        m_rTransitionSmoothnessSlider->value() / 100.0);
+    updateTransitionCurve();
     connect(m_previewZoomSlider, &QSlider::valueChanged, this, &MainWindow::onPreviewZoomChanged);
     // Keep the exposure tools in sync with the visible part of the preview
     // window whenever the user zooms or scrolls.
@@ -1217,6 +1515,33 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_rTransitionSmoothnessSlider, &QSlider::valueChanged, this, [this](int value) {
         m_rTransitionSmoothnessSpinBox->setValue(value);
     });
+    connect(m_rMixStrengthSlider, &QSlider::valueChanged, this, [this](int value) {
+        m_rMixStrengthSpinBox->setValue(value);
+    });
+    connect(m_s7MixSlider, &QSlider::valueChanged, this, [this](int value) {
+        const QSignalBlocker blocker(m_s7MixSpinBox);
+        m_s7MixSpinBox->setValue(static_cast<double>(value) / 100.0);
+    });
+    connect(m_s7GammaSlider, &QSlider::valueChanged, this, [this](int value) {
+        const QSignalBlocker blocker(m_s7GammaSpinBox);
+        m_s7GammaSpinBox->setValue(static_cast<double>(value) / 100.0);
+    });
+    connect(m_s7PowerSlider, &QSlider::valueChanged, this, [this](int value) {
+        const QSignalBlocker blocker(m_s7PowerSpinBox);
+        m_s7PowerSpinBox->setValue(static_cast<double>(value) / 100.0);
+    });
+    connect(m_rExposureSlider, &QSlider::valueChanged, this, [this](int value) {
+        const QSignalBlocker blocker(m_rExposureSpinBox);
+        m_rExposureSpinBox->setValue(static_cast<double>(value) / 100.0);
+    });
+    connect(m_rRedGainSlider, &QSlider::valueChanged, this, [this](int value) {
+        const QSignalBlocker blocker(m_rRedGainSpinBox);
+        m_rRedGainSpinBox->setValue(static_cast<double>(value) / 100.0);
+    });
+    connect(m_rBlueGainSlider, &QSlider::valueChanged, this, [this](int value) {
+        const QSignalBlocker blocker(m_rBlueGainSpinBox);
+        m_rBlueGainSpinBox->setValue(static_cast<double>(value) / 100.0);
+    });
     connect(m_rLumaNoiseReductionSlider, &QSlider::valueChanged, this, [this](int value) {
         m_rLumaNoiseReductionSpinBox->setValue(value);
     });
@@ -1249,6 +1574,57 @@ MainWindow::MainWindow(QWidget *parent)
             queueAutoPreview();
         }
     });
+    connect(m_rMixStrengthSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
+        if (m_rMixStrengthSlider->value() != value) {
+            m_rMixStrengthSlider->setValue(value);
+            queueAutoPreview();
+        }
+    });
+    connect(m_s7MixSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double value) {
+        const int sliderVal = static_cast<int>(std::lround(value * 100.0));
+        if (m_s7MixSlider->value() != sliderVal) {
+            m_s7MixSlider->setValue(sliderVal);
+            queueAutoPreview();
+        }
+    });
+    connect(m_s7GammaSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double value) {
+        const int sliderVal = static_cast<int>(std::lround(value * 100.0));
+        if (m_s7GammaSlider->value() != sliderVal) {
+            m_s7GammaSlider->setValue(sliderVal);
+            queueAutoPreview();
+        }
+    });
+    connect(m_s7PowerSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double value) {
+        const int sliderVal = static_cast<int>(std::lround(value * 100.0));
+        if (m_s7PowerSlider->value() != sliderVal) {
+            m_s7PowerSlider->setValue(sliderVal);
+            queueAutoPreview();
+        }
+    });
+    connect(m_rExposureSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double value) {
+        const int sliderVal = static_cast<int>(std::lround(value * 100.0));
+        if (m_rExposureSlider->value() != sliderVal) {
+            const QSignalBlocker blocker(m_rExposureSlider);
+            m_rExposureSlider->setValue(sliderVal);
+            queueAutoPreview();
+        }
+    });
+    connect(m_rRedGainSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double value) {
+        const int sliderVal = static_cast<int>(std::lround(value * 100.0));
+        if (m_rRedGainSlider->value() != sliderVal) {
+            const QSignalBlocker blocker(m_rRedGainSlider);
+            m_rRedGainSlider->setValue(sliderVal);
+            queueAutoPreview();
+        }
+    });
+    connect(m_rBlueGainSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double value) {
+        const int sliderVal = static_cast<int>(std::lround(value * 100.0));
+        if (m_rBlueGainSlider->value() != sliderVal) {
+            const QSignalBlocker blocker(m_rBlueGainSlider);
+            m_rBlueGainSlider->setValue(sliderVal);
+            queueAutoPreview();
+        }
+    });
     connect(m_rLumaNoiseReductionSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
         if (m_rLumaNoiseReductionSlider->value() != value) {
             m_rLumaNoiseReductionSlider->setValue(value);
@@ -1273,6 +1649,12 @@ MainWindow::MainWindow(QWidget *parent)
         }
     });
 
+    // Initialize independent per-channel develop states before loading preset.
+    for (auto &state : m_channelDevelop) {
+        state = defaultChannelDevelopState();
+    }
+    updateActiveChannelBanner();
+
     refreshPresetCombo();
     // Prefer Default when it is present; otherwise start with the first
     // available preset. With no presets at all, retain the factory defaults.
@@ -1288,7 +1670,9 @@ MainWindow::MainWindow(QWidget *parent)
     if (!previewGeometry.isEmpty()) {
         m_previewWindow->restoreGeometry(previewGeometry);
     }
-    m_previewWindow->show();
+    // Start with the preview docked inside the main window; m_previewWindow is
+    // only shown when the user clicks "Pop Out".
+    m_previewWindow->hide();
 
     // Exposure tools window: restore geometry and the "meter visible area
     // only" preference. The toggle checkbox drives whether the window is
@@ -1326,6 +1710,9 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     if (watched == m_previewWindow && event->type() == QEvent::Close) {
         appSettings().setValue(QStringLiteral("windows/previewGeometry"),
                                m_previewWindow->saveGeometry());
+        if (!m_previewDocked) {
+            togglePreviewDocked();
+        }
     }
 
     if (watched == m_exposureToolsWindow) {
@@ -1452,6 +1839,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    flushPendingImageSettingsSave();
     appSettings().setValue(QStringLiteral("windows/previewGeometry"),
                            m_previewWindow->saveGeometry());
     appSettings().setValue(QStringLiteral("windows/exposureToolsGeometry"),
@@ -1641,6 +2029,9 @@ void MainWindow::onRemoveAllFiles()
 void MainWindow::clearPreviewForEmptyList()
 {
     m_scene.reset();
+    m_mergedScene.reset();
+    m_sScene.reset();
+    m_rScene.reset();
     m_scopeScene.reset();
     m_adjustedDisplayImage = QImage();
     m_exposureScopeTimer->stop();
@@ -1668,12 +2059,19 @@ bool MainWindow::convertOneFile(const QString &inputPath,
                                 const ConversionSettings &settings,
                                 QString &error)
 {
+    ConversionSettings dngSettings = settings;
+    const superccd::EditParams sEdit = editParamsForChannel(superccd::SrChannelMode::SOnly);
+    const superccd::EditParams rEdit = editParamsForChannel(superccd::SrChannelMode::ROnly);
+    dngSettings.sExposureEv = std::clamp(dngSettings.sExposureEv + sEdit.exposureEv, -2.0, 2.0);
+    dngSettings.rExposureEv = std::clamp(dngSettings.rExposureEv + rEdit.exposureEv, -2.0, 2.0);
+
     QString baseName = QFileInfo(inputPath).completeBaseName();
-    QString suffix;
-    suffix = QStringLiteral("_6MP_CFA");
+    const QString suffix = dngSettings.exportMode == ExportMode::NativeSuperCcdDng
+        ? QStringLiteral("_superccd")
+        : QStringLiteral("_6MP_CFA");
     const QString outputPath = QDir(outputFolder).filePath(baseName + suffix + ".dng");
     showStatus(tr("Processing %1...").arg(QFileInfo(inputPath).fileName()));
-    return m_processor.process(inputPath, outputPath, settings, error);
+    return m_processor.process(inputPath, outputPath, dngSettings, error);
 }
 
 void MainWindow::onConvertCurrent()
@@ -1881,15 +2279,38 @@ void MainWindow::onUpdatePreview()
         return;
     }
     const QString inputPath = listItemPath(current);
+    saveUiToChannelState(m_activeChannelMode);
 
     m_busy = true;
     updateControls(true);
     showStatus(tr("Rendering preview for %1...").arg(QFileInfo(inputPath).fileName()));
     QCoreApplication::processEvents();
 
+    // Clear local channel slots so ensureChannelSceneLoaded queries the processor's
+    // per-channel final scene cache (instant when unchanged for that channel).
+    m_mergedScene.reset();
+    m_sScene.reset();
+    m_rScene.reset();
+
     QString error;
-    superccd::SceneImagePtr scene;
-    if (!m_processor.renderScene(inputPath, currentSettings(), scene, error)) {
+    const bool f200 = SuperCCDProcessor::isF200ExrRaw(inputPath);
+    const superccd::SrChannelMode activeMode = f200 ? superccd::SrChannelMode::Merged : m_activeChannelMode;
+    const bool dualMerged = !f200 && activeMode == superccd::SrChannelMode::Merged && usesDualChannelBlend();
+
+    if (dualMerged) {
+        // Dual-channel Merged renders directly from S and R scenes; skip building unused m_mergedScene.
+        if (!ensureChannelSceneLoaded(superccd::SrChannelMode::SOnly, inputPath, error) ||
+            !ensureChannelSceneLoaded(superccd::SrChannelMode::ROnly, inputPath, error)) {
+            m_whiteBalancePickerButton->setChecked(false);
+            m_previewLabel->clearScene();
+            m_previewLabel->setText(tr("Preview failed."));
+            m_previewWindow->setWindowTitle(tr("Preview - Failed"));
+            showStatus(tr("Preview failed: %1").arg(error));
+            m_busy = false;
+            updateControls(false);
+            return;
+        }
+    } else if (!ensureChannelSceneLoaded(activeMode, inputPath, error)) {
         m_whiteBalancePickerButton->setChecked(false);
         m_previewLabel->clearScene();
         m_previewLabel->setText(tr("Preview failed."));
@@ -1900,11 +2321,16 @@ void MainWindow::onUpdatePreview()
         return;
     }
 
+    superccd::SceneImagePtr activeScene =
+        dualMerged ? m_sScene :
+        (activeMode == superccd::SrChannelMode::SOnly ? m_sScene :
+         (activeMode == superccd::SrChannelMode::ROnly ? m_rScene : m_mergedScene));
+
     const bool shouldResetViewport = !m_scene
-        || m_scene->width != scene->width
-        || m_scene->height != scene->height
+        || m_scene->width != activeScene->width
+        || m_scene->height != activeScene->height
         || m_lastPreviewedInputPath != inputPath;
-    setCurrentScene(std::move(scene), inputPath);
+    setCurrentScene(activeScene, inputPath);
     updatePreviewDisplay(!shouldResetViewport);
     showStatus(tr("Preview updated."));
     m_busy = false;
@@ -2073,16 +2499,30 @@ void MainWindow::onExportPreview()
     // Sharpening is the last step at the final size, so an image that gets resized
     // is sharpened afterwards. One already at its final size, such as AMaZE, is
     // sharpened by the renderer, with the noise protection the preview shows.
+    saveUiToChannelState(m_activeChannelMode);
     superccd::EditParams exportParams = currentEditParams();
     const double sharpening = exportParams.sharpenAmount;
     const bool resizing = m_scene && exportSize != PreviewExportSize::FullSize
         && std::min(m_scene->width, m_scene->height) > kPreviewExportSixMpShortSide;
-    if (resizing) {
-        exportParams.sharpenAmount = 0.0;
+    QImage exportImage;
+    if (m_activeChannelMode == superccd::SrChannelMode::Merged && usesDualChannelBlend() &&
+        m_sScene && m_rScene) {
+        superccd::EditParams sEff = PreviewImageProcessing::composeEditParams(
+            editParamsForChannel(superccd::SrChannelMode::SOnly), exportParams);
+        superccd::EditParams rEff = PreviewImageProcessing::composeEditParams(
+            editParamsForChannel(superccd::SrChannelMode::ROnly), exportParams);
+        if (resizing) {
+            sEff.sharpenAmount = 0.0;
+            rEff.sharpenAmount = 0.0;
+        }
+        exportImage = PreviewImageProcessing::renderDualFull16(
+            *m_sScene, sEff, *m_rScene, rEff, currentSrMergeParams());
+    } else if (m_scene) {
+        if (resizing) {
+            exportParams.sharpenAmount = 0.0;
+        }
+        exportImage = PreviewImageProcessing::renderFull16(*m_scene, exportParams);
     }
-    QImage exportImage = m_scene
-        ? PreviewImageProcessing::renderFull16(*m_scene, exportParams)
-        : QImage();
     if (exportImage.isNull()) {
         showStatus(tr("Preview export failed."));
         return;
@@ -2181,8 +2621,10 @@ void MainWindow::updateControls(bool busy)
         anyF200 = m_fileList->item(i)->data(kItemIsF200RawRole).toBool();
     }
     const QListWidgetItem *current = m_fileList->currentItem();
+    m_f200RafRow->setVisible(anyF200);
     m_exportRafButton->setEnabled(!busy && current && current->data(kItemIsF200RawRole).toBool());
     m_exportAllRafButton->setEnabled(!busy && anyF200);
+    m_resetChannelButton->setEnabled(!busy);
     m_presetCombo->setEnabled(!busy);
     m_savePresetButton->setEnabled(!busy);
     if (busy) {
@@ -2192,6 +2634,10 @@ void MainWindow::updateControls(bool busy)
 
 void MainWindow::showPreviewWindow()
 {
+    if (m_previewDocked) {
+        togglePreviewDocked();
+        return;
+    }
     if (m_previewWindow->isMinimized()) {
         m_previewWindow->setWindowState(
             m_previewWindow->windowState() & ~Qt::WindowMinimized);
@@ -2199,6 +2645,35 @@ void MainWindow::showPreviewWindow()
     m_previewWindow->show();
     m_previewWindow->raise();
     m_previewWindow->activateWindow();
+}
+
+void MainWindow::togglePreviewDocked()
+{
+    if (m_previewDocked) {
+        m_previewDockLayout->removeWidget(m_previewScrollArea);
+        m_previewScrollArea->setParent(m_previewWindow);
+        m_previewWindowLayout->addWidget(m_previewScrollArea);
+        m_previewScrollArea->show();
+        m_previewPoppedOutBanner->setVisible(true);
+        m_previewDocked = false;
+        m_dockPreviewButton->setText(tr("Dock Preview"));
+        if (m_previewWindow->isMinimized()) {
+            m_previewWindow->setWindowState(
+                m_previewWindow->windowState() & ~Qt::WindowMinimized);
+        }
+        m_previewWindow->show();
+        m_previewWindow->raise();
+        m_previewWindow->activateWindow();
+    } else {
+        m_previewWindowLayout->removeWidget(m_previewScrollArea);
+        m_previewScrollArea->setParent(m_previewDockHost);
+        m_previewPoppedOutBanner->setVisible(false);
+        m_previewDockLayout->insertWidget(0, m_previewScrollArea, 1);
+        m_previewScrollArea->show();
+        m_previewWindow->hide();
+        m_previewDocked = true;
+        m_dockPreviewButton->setText(tr("Pop Out"));
+    }
 }
 
 void MainWindow::onShowExposureToolsToggled(bool enabled)
@@ -2252,14 +2727,28 @@ void MainWindow::pushExposureToolsFromCache()
         return;
     }
 
+    saveUiToChannelState(m_activeChannelMode);
     // The scopes read tones, which sharpening does not move, so they skip it.
     superccd::EditParams params = currentEditParams();
     params.sharpenAmount = 0.0;
-    const bool stale = m_adjustedDisplayImage.isNull()
+    const bool dual = m_activeChannelMode == superccd::SrChannelMode::Merged &&
+                      usesDualChannelBlend() && m_sScene && m_rScene;
+    const bool stale = dual || m_adjustedDisplayImage.isNull()
         || m_scopeScene != m_scene
         || m_scopeParams != params;
     if (stale) {
-        m_adjustedDisplayImage = PreviewImageProcessing::renderFull8(*m_scene, params);
+        if (dual) {
+            superccd::EditParams sEff = PreviewImageProcessing::composeEditParams(
+                editParamsForChannel(superccd::SrChannelMode::SOnly), params);
+            superccd::EditParams rEff = PreviewImageProcessing::composeEditParams(
+                editParamsForChannel(superccd::SrChannelMode::ROnly), params);
+            sEff.sharpenAmount = 0.0;
+            rEff.sharpenAmount = 0.0;
+            m_adjustedDisplayImage = PreviewImageProcessing::renderDualFull8(
+                *m_sScene, sEff, *m_rScene, rEff, currentSrMergeParams());
+        } else {
+            m_adjustedDisplayImage = PreviewImageProcessing::renderFull8(*m_scene, params);
+        }
         m_scopeScene = m_scene;
         m_scopeParams = params;
     }
@@ -2278,6 +2767,7 @@ void MainWindow::onPreviewZoomChanged(int value)
 
 void MainWindow::onDevelopChanged()
 {
+    saveUiToChannelState(m_activeChannelMode);
     markPresetModified();
     updatePreviewDisplay();
 }
@@ -2333,9 +2823,22 @@ void MainWindow::updateImageControls()
         widget->setEnabled(enable && relevance.transition);
     }
     m_transitionCurveWidget->setToolTip(relevance.transition ? QString() : noTransition);
-    m_rLumaNoiseReductionSlider->setEnabled(enable && relevance.rNoiseReduction);
-    m_rLumaNoiseReductionSpinBox->setEnabled(enable && relevance.rNoiseReduction);
+    for (QWidget *widget : std::initializer_list<QWidget *>{
+             m_channelMergedButton, m_channelSButton, m_channelRButton,
+             m_srBlendFormulaCombo, m_s7MixSlider, m_s7MixSpinBox,
+             m_s7GammaSlider, m_s7GammaSpinBox, m_s7PowerSlider, m_s7PowerSpinBox,
+             m_rMixStrengthSlider, m_rMixStrengthSpinBox,
+             m_rExposureSlider, m_rExposureSpinBox, m_rRedGainSlider, m_rRedGainSpinBox,
+             m_rBlueGainSlider, m_rBlueGainSpinBox, m_rLumaNoiseReductionSlider,
+             m_rLumaNoiseReductionSpinBox}) {
+        widget->setEnabled(enable && relevance.rNoiseReduction);
+    }
+    if (enable && relevance.rNoiseReduction) {
+        updateBlendFormulaUi();
+    }
     m_exportPlaneImagesCheckBox->setEnabled(enable && relevance.planeExport);
+    m_nativeSuperCcdExportCheckBox->setEnabled(enable && relevance.nativeSuperCcdExport);
+    m_f200DefectsSection->setVisible(f200);
     m_removeDefectsCheckBox->setEnabled(enable && relevance.sensorDefects);
     const QString noReconstruction = relevance.highlightReconstruction
         ? QString()
@@ -2394,8 +2897,19 @@ void MainWindow::updatePreviewDisplay(bool preserveViewport)
 
     const double zoom = static_cast<double>(m_previewZoomSlider->value()) / 100.0;
 
+    saveUiToChannelState(m_activeChannelMode);
     const superccd::EditParams params = currentEditParams();
-    m_previewLabel->setDisplayState(zoom, params);
+    if (m_activeChannelMode == superccd::SrChannelMode::Merged && usesDualChannelBlend() &&
+        m_sScene && m_rScene) {
+        const superccd::EditParams sEff = PreviewImageProcessing::composeEditParams(
+            editParamsForChannel(superccd::SrChannelMode::SOnly), params);
+        const superccd::EditParams rEff = PreviewImageProcessing::composeEditParams(
+            editParamsForChannel(superccd::SrChannelMode::ROnly), params);
+        m_previewLabel->setDualDisplayState(
+            zoom, m_sScene, sEff, m_rScene, rEff, currentSrMergeParams());
+    } else {
+        m_previewLabel->setDisplayState(zoom, params);
+    }
     m_previewLabel->setCursor(
         m_whiteBalancePickerButton->isChecked() ? Qt::CrossCursor : Qt::OpenHandCursor);
 
@@ -2441,6 +2955,7 @@ void MainWindow::applyWhiteBalancePickerSample()
     setTemperatureKelvin(std::clamp(static_cast<int>(std::lround(kelvin)),
                                     kMinimumKelvin, kMaximumKelvin));
     setDevelopValue(Develop::Tint, static_cast<int>(std::lround(tint)));
+    saveUiToChannelState(m_activeChannelMode);
     markPresetModified();
     updatePreviewDisplay();
 
@@ -2549,6 +3064,69 @@ void MainWindow::applyParameterSettings(const ConversionSettings &settings)
         const QSignalBlocker blocker(m_removeDefectsCheckBox);
         m_removeDefectsCheckBox->setChecked(settings.removeDefects);
     }
+    {
+        const QSignalBlocker channelBlocker(m_channelModeGroup);
+        m_activeChannelMode = settings.srChannelMode;
+        if (QAbstractButton *btn = m_channelModeGroup->button(static_cast<int>(settings.srChannelMode))) {
+            btn->setChecked(true);
+        }
+        updateActiveChannelBanner();
+    }
+    {
+        const QSignalBlocker formulaBlocker(m_srBlendFormulaCombo);
+        const int formulaIdx = m_srBlendFormulaCombo->findData(static_cast<int>(settings.srBlendFormula));
+        m_srBlendFormulaCombo->setCurrentIndex(formulaIdx >= 0 ? formulaIdx : 0);
+    }
+    {
+        const QSignalBlocker s7MixSliderBlocker(m_s7MixSlider);
+        const QSignalBlocker s7MixSpinBlocker(m_s7MixSpinBox);
+        const double mixVal = std::clamp(settings.s7Mix, 0.0, 1.0);
+        m_s7MixSlider->setValue(static_cast<int>(std::lround(mixVal * 100.0)));
+        m_s7MixSpinBox->setValue(mixVal);
+    }
+    {
+        const QSignalBlocker s7GammaSliderBlocker(m_s7GammaSlider);
+        const QSignalBlocker s7GammaSpinBlocker(m_s7GammaSpinBox);
+        const double gammaVal = std::clamp(settings.s7Gamma, 0.5, 4.0);
+        m_s7GammaSlider->setValue(static_cast<int>(std::lround(gammaVal * 100.0)));
+        m_s7GammaSpinBox->setValue(gammaVal);
+    }
+    {
+        const QSignalBlocker s7PowerSliderBlocker(m_s7PowerSlider);
+        const QSignalBlocker s7PowerSpinBlocker(m_s7PowerSpinBox);
+        const double powerVal = std::clamp(settings.s7Power, 0.1, 4.0);
+        m_s7PowerSlider->setValue(static_cast<int>(std::lround(powerVal * 100.0)));
+        m_s7PowerSpinBox->setValue(powerVal);
+    }
+    updateBlendFormulaUi();
+    {
+        const QSignalBlocker mixSliderBlocker(m_rMixStrengthSlider);
+        const QSignalBlocker mixSpinBlocker(m_rMixStrengthSpinBox);
+        const int mixVal = std::clamp(static_cast<int>(std::lround(settings.rMixStrength * 100.0)), 0, 100);
+        m_rMixStrengthSlider->setValue(mixVal);
+        m_rMixStrengthSpinBox->setValue(mixVal);
+    }
+    {
+        const QSignalBlocker expSliderBlocker(m_rExposureSlider);
+        const QSignalBlocker expSpinBlocker(m_rExposureSpinBox);
+        const double expEv = std::clamp(settings.rExposureEv, -2.0, 2.0);
+        m_rExposureSlider->setValue(static_cast<int>(std::lround(expEv * 100.0)));
+        m_rExposureSpinBox->setValue(expEv);
+    }
+    {
+        const QSignalBlocker redSliderBlocker(m_rRedGainSlider);
+        const QSignalBlocker redSpinBlocker(m_rRedGainSpinBox);
+        const double redGain = std::clamp(settings.rRedGain, 0.5, 1.5);
+        m_rRedGainSlider->setValue(static_cast<int>(std::lround(redGain * 100.0)));
+        m_rRedGainSpinBox->setValue(redGain);
+    }
+    {
+        const QSignalBlocker blueSliderBlocker(m_rBlueGainSlider);
+        const QSignalBlocker blueSpinBlocker(m_rBlueGainSpinBox);
+        const double blueGain = std::clamp(settings.rBlueGain, 0.5, 1.5);
+        m_rBlueGainSlider->setValue(static_cast<int>(std::lround(blueGain * 100.0)));
+        m_rBlueGainSpinBox->setValue(blueGain);
+    }
     m_rTransitionStartSlider->blockSignals(oldStartSignals);
     m_rTransitionDelaySlider->blockSignals(oldDelaySignals);
     m_rTransitionSmoothnessSlider->blockSignals(oldSmoothnessSignals);
@@ -2562,6 +3140,7 @@ void MainWindow::applyParameterSettings(const ConversionSettings &settings)
     m_rTransitionSmoothnessSpinBox->blockSignals(oldSmoothnessSpinSignals);
     m_rLumaNoiseReductionSpinBox->blockSignals(oldLumaNRSpinSignals);
     m_correctPreviewOutliersCheckBox->blockSignals(oldCorrectionSignals);
+    updateTransitionCurve();
 }
 
 void MainWindow::refreshPresetCombo()
@@ -2596,8 +3175,8 @@ void MainWindow::markPresetModified()
         }
     }
     
-    // Auto-save per-image settings whenever any value changes
-    saveImageSettingsForCurrentFile();
+    // Debounce per-image JSON persistence so dragging sliders never stalls on disk I/O.
+    scheduleImageSettingsSave();
 }
 
 void MainWindow::loadPreset(const QString &name)
@@ -2625,21 +3204,17 @@ void MainWindow::loadPreset(const QString &name)
         defaults.correctPreviewOutliers = false;
         applyParameterSettings(defaults);
         m_previewZoomSlider->setValue(kDefaultPreviewZoomSliderValue);
-        for (const DevelopControl &control : m_developControls) {
-            setDevelopValue(control.id, control.defaultValue);
+        for (auto &state : m_channelDevelop) {
+            state = defaultChannelDevelopState();
         }
-        setTemperatureKelvin(0);
-        {
-            const QSignalBlocker reconstructBlocker(m_reconstructCheckBox);
-            m_reconstructCheckBox->setChecked(true);
-        }
+        loadChannelStateToUi(m_activeChannelMode);
         m_previewRotationCombo->setCurrentIndex(0);
         m_autoPreviewCheckBox->setChecked(kDefaultAutoPreview);
         m_previewMethodAmazeButton->setChecked(true);
         m_loadedPresetData = collectCurrentStateAsJson();
     } else {
         applyJsonPreset(jsonData);
-        m_loadedPresetData = jsonData;
+        m_loadedPresetData = collectCurrentStateAsJson();
     }
     m_presetModified = false;
     
@@ -2652,9 +3227,40 @@ void MainWindow::applyJsonPreset(const QJsonObject &presetData)
     // Conversion settings
     ConversionSettings settings;
     settings.exportMode = ExportMode::RawCfa6MP;
+    const QString channelModeStr =
+        presetData.value(QStringLiteral("srChannelMode")).toString(QStringLiteral("merged"));
+    if (channelModeStr == QLatin1String("s_only")) {
+        settings.srChannelMode = superccd::SrChannelMode::SOnly;
+    } else if (channelModeStr == QLatin1String("r_only")) {
+        settings.srChannelMode = superccd::SrChannelMode::ROnly;
+    } else {
+        settings.srChannelMode = superccd::SrChannelMode::Merged;
+    }
+    const QString formulaStr =
+        presetData.value(QStringLiteral("srBlendFormula")).toString(QStringLiteral("smooth_curve"));
+    if (formulaStr == QLatin1String("s7_simple")) {
+        settings.srBlendFormula = superccd::SrBlendFormula::S7Simple;
+    } else if (formulaStr == QLatin1String("s7_type1")) {
+        settings.srBlendFormula = superccd::SrBlendFormula::S7Type1;
+    } else if (formulaStr == QLatin1String("s7_type2")) {
+        settings.srBlendFormula = superccd::SrBlendFormula::S7Type2;
+    } else if (formulaStr == QLatin1String("s7_easy")) {
+        settings.srBlendFormula = superccd::SrBlendFormula::S7Easy;
+    } else if (formulaStr == QLatin1String("s7_linear")) {
+        settings.srBlendFormula = superccd::SrBlendFormula::S7Linear;
+    } else {
+        settings.srBlendFormula = superccd::SrBlendFormula::SmoothCurve;
+    }
+    settings.s7Mix = presetData.value(QStringLiteral("s7Mix")).toDouble(0.5);
+    settings.s7Gamma = presetData.value(QStringLiteral("s7Gamma")).toDouble(2.2);
+    settings.s7Power = presetData.value(QStringLiteral("s7Power")).toDouble(1.0);
     settings.rTransitionStart = presetData.value(QStringLiteral("rTransitionStart")).toDouble(kDefaultMergeStart);
     settings.rTransitionDelay = presetData.value(QStringLiteral("rTransitionDelay")).toDouble(kDefaultMergeWidth);
     settings.rTransitionSmoothness = presetData.value(QStringLiteral("rTransitionSmoothness")).toDouble(0.5);
+    settings.rMixStrength = presetData.value(QStringLiteral("rMixStrength")).toDouble(1.0);
+    settings.rExposureEv = presetData.value(QStringLiteral("rExposureEv")).toDouble(0.0);
+    settings.rRedGain = presetData.value(QStringLiteral("rRedGain")).toDouble(1.0);
+    settings.rBlueGain = presetData.value(QStringLiteral("rBlueGain")).toDouble(1.0);
     settings.rLumaNoiseReduction = presetData.value(QStringLiteral("rLumaNoiseReduction")).toDouble(0.0);
     settings.chromaNoiseReduction = presetData.value(QStringLiteral("chromaNoiseReduction")).toDouble(0.5);
     settings.lumaNoiseReduction = presetData.value(QStringLiteral("lumaNoiseReduction")).toDouble(0.5);
@@ -2662,36 +3268,98 @@ void MainWindow::applyJsonPreset(const QJsonObject &presetData)
     settings.correctPreviewOutliers = presetData.value(QStringLiteral("correctPreviewOutliers")).toBool(false);
     applyParameterSettings(settings);
 
-    // Develop settings saved by versions before 2.0 used different keys and
-    // units, so they do not apply here and such files open with neutral values.
-    for (const DevelopControl &control : m_developControls) {
-        setDevelopValue(control.id,
-                        presetData.value(QLatin1String(control.key)).toInt(control.defaultValue));
-    }
-    setTemperatureKelvin(presetData.value(QStringLiteral("developTemperatureKelvin")).toInt(0));
-    const QSignalBlocker reconstructBlocker(m_reconstructCheckBox);
-    m_reconstructCheckBox->setChecked(
-        presetData.value(QStringLiteral("developReconstruct")).toBool(true));
+    // Restore all three independent channel develop states (Merged, S, R).
+    m_channelDevelop[channelIndex(superccd::SrChannelMode::Merged)] =
+        deserializeChannelState(presetData);
+    m_channelDevelop[channelIndex(superccd::SrChannelMode::SOnly)] =
+        presetData.contains(QStringLiteral("sChannelDevelop"))
+            ? deserializeChannelState(presetData.value(QStringLiteral("sChannelDevelop")).toObject())
+            : defaultChannelDevelopState();
+    m_channelDevelop[channelIndex(superccd::SrChannelMode::ROnly)] =
+        presetData.contains(QStringLiteral("rChannelDevelop"))
+            ? deserializeChannelState(presetData.value(QStringLiteral("rChannelDevelop")).toObject())
+            : defaultChannelDevelopState();
+    loadChannelStateToUi(m_activeChannelMode);
 }
 
 QJsonObject MainWindow::collectCurrentStateAsJson() const
 {
+    // Build a snapshot of all three channels with the active channel read live from the UI.
+    std::array<ChannelDevelopState, 3> states = m_channelDevelop;
+    ChannelDevelopState liveState;
+    for (const DevelopControl &control : m_developControls) {
+        liveState.values[static_cast<size_t>(control.id)] = control.slider->value();
+    }
+    liveState.temperatureKelvin = m_temperatureKelvin;
+    liveState.reconstructHighlights = m_reconstructCheckBox->isChecked();
+    states[channelIndex(m_activeChannelMode)] = liveState;
+
     QJsonObject presetData;
     presetData[QStringLiteral("version")] = QString::fromLatin1(APP_VERSION_STRING);
     const ConversionSettings settings = currentSettings();
+    switch (settings.srChannelMode) {
+    case superccd::SrChannelMode::SOnly:
+        presetData[QStringLiteral("srChannelMode")] = QStringLiteral("s_only");
+        break;
+    case superccd::SrChannelMode::ROnly:
+        presetData[QStringLiteral("srChannelMode")] = QStringLiteral("r_only");
+        break;
+    case superccd::SrChannelMode::Merged:
+    default:
+        presetData[QStringLiteral("srChannelMode")] = QStringLiteral("merged");
+        break;
+    }
+    switch (settings.srBlendFormula) {
+    case superccd::SrBlendFormula::S7Simple:
+        presetData[QStringLiteral("srBlendFormula")] = QStringLiteral("s7_simple");
+        break;
+    case superccd::SrBlendFormula::S7Type1:
+        presetData[QStringLiteral("srBlendFormula")] = QStringLiteral("s7_type1");
+        break;
+    case superccd::SrBlendFormula::S7Type2:
+        presetData[QStringLiteral("srBlendFormula")] = QStringLiteral("s7_type2");
+        break;
+    case superccd::SrBlendFormula::S7Easy:
+        presetData[QStringLiteral("srBlendFormula")] = QStringLiteral("s7_easy");
+        break;
+    case superccd::SrBlendFormula::S7Linear:
+        presetData[QStringLiteral("srBlendFormula")] = QStringLiteral("s7_linear");
+        break;
+    case superccd::SrBlendFormula::SmoothCurve:
+    default:
+        presetData[QStringLiteral("srBlendFormula")] = QStringLiteral("smooth_curve");
+        break;
+    }
+    presetData[QStringLiteral("s7Mix")] = settings.s7Mix;
+    presetData[QStringLiteral("s7Gamma")] = settings.s7Gamma;
+    presetData[QStringLiteral("s7Power")] = settings.s7Power;
     presetData[QStringLiteral("rTransitionStart")] = settings.rTransitionStart;
     presetData[QStringLiteral("rTransitionDelay")] = settings.rTransitionDelay;
     presetData[QStringLiteral("rTransitionSmoothness")] = settings.rTransitionSmoothness;
+    presetData[QStringLiteral("rMixStrength")] = settings.rMixStrength;
+    presetData[QStringLiteral("rExposureEv")] = settings.rExposureEv;
+    presetData[QStringLiteral("rRedGain")] = settings.rRedGain;
+    presetData[QStringLiteral("rBlueGain")] = settings.rBlueGain;
     presetData[QStringLiteral("rLumaNoiseReduction")] = settings.rLumaNoiseReduction;
     presetData[QStringLiteral("chromaNoiseReduction")] = settings.chromaNoiseReduction;
     presetData[QStringLiteral("lumaNoiseReduction")] = settings.lumaNoiseReduction;
     presetData[QStringLiteral("removeDefects")] = settings.removeDefects;
     presetData[QStringLiteral("correctPreviewOutliers")] = settings.correctPreviewOutliers;
-    for (const DevelopControl &control : m_developControls) {
-        presetData[QLatin1String(control.key)] = control.slider->value();
+
+    // Top-level develop keys hold the Merged channel state for backwards compatibility.
+    const QJsonObject mergedObj =
+        serializeChannelState(states[channelIndex(superccd::SrChannelMode::Merged)]);
+    for (auto it = mergedObj.constBegin(); it != mergedObj.constEnd(); ++it) {
+        presetData[it.key()] = it.value();
     }
-    presetData[QStringLiteral("developReconstruct")] = m_reconstructCheckBox->isChecked();
-    presetData[QStringLiteral("developTemperatureKelvin")] = m_temperatureKelvin;
+    const ChannelDevelopState &sState = states[channelIndex(superccd::SrChannelMode::SOnly)];
+    const ChannelDevelopState &rState = states[channelIndex(superccd::SrChannelMode::ROnly)];
+    if (PreviewImageProcessing::hasCustomChannelEdits(editParamsFromState(sState))) {
+        presetData[QStringLiteral("sChannelDevelop")] = serializeChannelState(sState);
+    }
+    if (PreviewImageProcessing::hasCustomChannelEdits(editParamsFromState(rState))) {
+        presetData[QStringLiteral("rChannelDevelop")] = serializeChannelState(rState);
+    }
     return presetData;
 }
 
@@ -2767,25 +3435,56 @@ void MainWindow::loadImageSettingsForCurrentFile()
 
 void MainWindow::saveImageSettingsForCurrentFile()
 {
+    m_settingsSaveTimer->stop();
+    m_settingsSavePending = false;
     if (!m_imageSettingsManager || !m_fileList->currentItem()) {
         return;
     }
-    
+
     const QString inputPath = listItemPath(m_fileList->currentItem());
     if (inputPath.isEmpty()) {
         return;
     }
-    
+
     const QFileInfo fileInfo(inputPath);
     const QString filename = fileInfo.fileName();
     const QString inputFolder = fileInfo.absolutePath();
-    
+
     // Use the input file's folder for settings storage
     m_imageSettingsManager->setOutputFolder(inputFolder);
-    
+
     const QJsonObject currentSettings = collectCurrentStateAsJson();
-    
     m_imageSettingsManager->saveImageSettings(filename, currentSettings);
+}
+
+void MainWindow::scheduleImageSettingsSave()
+{
+    if (!m_imageSettingsManager || !m_fileList->currentItem()) {
+        return;
+    }
+    const QString inputPath = listItemPath(m_fileList->currentItem());
+    if (inputPath.isEmpty()) {
+        return;
+    }
+    const QFileInfo fileInfo(inputPath);
+    m_pendingSettingsFolder = fileInfo.absolutePath();
+    m_pendingSettingsFilename = fileInfo.fileName();
+    m_pendingSettingsJson = collectCurrentStateAsJson();
+    m_settingsSavePending = true;
+    m_settingsSaveTimer->start();
+}
+
+void MainWindow::flushPendingImageSettingsSave()
+{
+    m_settingsSaveTimer->stop();
+    if (!m_settingsSavePending || !m_imageSettingsManager ||
+        m_pendingSettingsFolder.isEmpty() || m_pendingSettingsFilename.isEmpty()) {
+        m_settingsSavePending = false;
+        return;
+    }
+    m_imageSettingsManager->setOutputFolder(m_pendingSettingsFolder);
+    m_imageSettingsManager->saveImageSettings(m_pendingSettingsFilename, m_pendingSettingsJson);
+    m_settingsSavePending = false;
 }
 
 void MainWindow::onPresetSelected(int index)
@@ -3009,14 +3708,329 @@ void MainWindow::setTemperatureKelvin(int kelvin)
     m_temperatureSpinBox->setValue(shown);
 }
 
+size_t MainWindow::channelIndex(superccd::SrChannelMode mode)
+{
+    if (mode == superccd::SrChannelMode::SOnly) {
+        return 1;
+    }
+    if (mode == superccd::SrChannelMode::ROnly) {
+        return 2;
+    }
+    return 0;
+}
+
+MainWindow::ChannelDevelopState MainWindow::defaultChannelDevelopState() const
+{
+    ChannelDevelopState state;
+    for (const DevelopControl &control : m_developControls) {
+        state.values[static_cast<size_t>(control.id)] = control.defaultValue;
+    }
+    state.temperatureKelvin = 0;
+    state.reconstructHighlights = true;
+    return state;
+}
+
+void MainWindow::saveUiToChannelState(superccd::SrChannelMode mode)
+{
+    ChannelDevelopState &state = m_channelDevelop[channelIndex(mode)];
+    for (const DevelopControl &control : m_developControls) {
+        state.values[static_cast<size_t>(control.id)] = control.slider->value();
+    }
+    state.temperatureKelvin = m_temperatureKelvin;
+    state.reconstructHighlights = m_reconstructCheckBox->isChecked();
+}
+
+void MainWindow::loadChannelStateToUi(superccd::SrChannelMode mode)
+{
+    const ChannelDevelopState &state = m_channelDevelop[channelIndex(mode)];
+    for (const DevelopControl &control : m_developControls) {
+        setDevelopValue(control.id, state.values[static_cast<size_t>(control.id)]);
+    }
+    setTemperatureKelvin(state.temperatureKelvin);
+    {
+        const QSignalBlocker reconstructBlocker(m_reconstructCheckBox);
+        m_reconstructCheckBox->setChecked(state.reconstructHighlights);
+    }
+    updateActiveChannelBanner();
+}
+
+void MainWindow::updateActiveChannelBanner()
+{
+    switch (m_activeChannelMode) {
+    case superccd::SrChannelMode::SOnly:
+        m_activeChannelBanner->setText(tr("Editing: S Channel Only (Independent)"));
+        m_activeChannelBanner->setStyleSheet(QStringLiteral(
+            "background: rgba(60, 150, 90, 0.25); color: #b8f0c8; "
+            "border: 1px solid rgba(90, 200, 120, 0.45); border-radius: 3px; "
+            "padding: 4px 8px; font-weight: bold;"));
+        break;
+    case superccd::SrChannelMode::ROnly:
+        m_activeChannelBanner->setText(tr("Editing: R Channel Only (Independent)"));
+        m_activeChannelBanner->setStyleSheet(QStringLiteral(
+            "background: rgba(180, 90, 60, 0.25); color: #ffd0b8; "
+            "border: 1px solid rgba(220, 120, 90, 0.45); border-radius: 3px; "
+            "padding: 4px 8px; font-weight: bold;"));
+        break;
+    case superccd::SrChannelMode::Merged:
+    default:
+        m_activeChannelBanner->setText(tr("Editing: S + R Merged (Master)"));
+        m_activeChannelBanner->setStyleSheet(QStringLiteral(
+            "background: rgba(45, 111, 184, 0.25); color: #c8e0ff; "
+            "border: 1px solid rgba(77, 143, 216, 0.45); border-radius: 3px; "
+            "padding: 4px 8px; font-weight: bold;"));
+        break;
+    }
+}
+
+superccd::EditParams MainWindow::editParamsFromState(const ChannelDevelopState &state) const
+{
+    auto val = [&](Develop id) {
+        const DevelopControl &c = developControl(id);
+        return static_cast<double>(state.values[static_cast<size_t>(id)]) / c.scale;
+    };
+    superccd::EditParams params;
+    params.exposureEv = val(Develop::Exposure);
+    params.contrast = val(Develop::Contrast);
+    params.highlights = val(Develop::Highlights);
+    params.shadows = val(Develop::Shadows);
+    params.whites = val(Develop::Whites);
+    params.blacks = val(Develop::Blacks);
+    params.gamma = val(Develop::Gamma);
+    params.kelvin = state.temperatureKelvin;
+    params.tint = val(Develop::Tint);
+    params.vibrance = val(Develop::Vibrance);
+    params.saturation = val(Develop::Saturation);
+    params.sharpenAmount = val(Develop::SharpenAmount);
+    params.reconstructHighlights = state.reconstructHighlights;
+    params.reconstructThreshold = val(Develop::ReconstructThreshold);
+    params.reconstructNeutralize = val(Develop::ReconstructNeutralize);
+    return params;
+}
+
+superccd::EditParams MainWindow::editParamsForChannel(superccd::SrChannelMode mode) const
+{
+    if (mode == m_activeChannelMode) {
+        return currentEditParams();
+    }
+    return editParamsFromState(m_channelDevelop[channelIndex(mode)]);
+}
+
+superccd::SrMergeParams MainWindow::currentSrMergeParams() const
+{
+    superccd::SrMergeParams params;
+    params.channelMode = m_activeChannelMode;
+    params.blendFormula = currentSrBlendFormula();
+    params.start = mergeStartFromSlider(m_rTransitionStartSlider->value());
+    params.width = static_cast<double>(m_rTransitionDelaySlider->value()) / 100.0;
+    params.smoothness = static_cast<double>(m_rTransitionSmoothnessSlider->value()) / 100.0;
+    params.rMixStrength = static_cast<double>(m_rMixStrengthSlider->value()) / 100.0;
+    params.s7Mix = static_cast<double>(m_s7MixSlider->value()) / 100.0;
+    params.s7Gamma = static_cast<double>(m_s7GammaSlider->value()) / 100.0;
+    params.s7Power = static_cast<double>(m_s7PowerSlider->value()) / 100.0;
+    params.rExposureEv = static_cast<double>(m_rExposureSlider->value()) / 100.0;
+    params.rRedGain = static_cast<double>(m_rRedGainSlider->value()) / 100.0;
+    params.rBlueGain = static_cast<double>(m_rBlueGainSlider->value()) / 100.0;
+    return params;
+}
+
+bool MainWindow::usesDualChannelBlend() const
+{
+    return PreviewImageProcessing::hasCustomChannelEdits(
+               editParamsForChannel(superccd::SrChannelMode::SOnly)) ||
+           PreviewImageProcessing::hasCustomChannelEdits(
+               editParamsForChannel(superccd::SrChannelMode::ROnly));
+}
+
+bool MainWindow::ensureChannelSceneLoaded(superccd::SrChannelMode mode,
+                                          const QString &inputPath,
+                                          QString &error)
+{
+    superccd::SceneImagePtr &slot =
+        mode == superccd::SrChannelMode::SOnly ? m_sScene :
+        (mode == superccd::SrChannelMode::ROnly ? m_rScene : m_mergedScene);
+    if (slot && m_lastPreviewedInputPath == inputPath) {
+        return true;
+    }
+    ConversionSettings channelSettings = currentSettings();
+    channelSettings.srChannelMode = mode;
+    return m_processor.renderScene(inputPath, channelSettings, slot, error);
+}
+
+QJsonObject MainWindow::serializeChannelState(const ChannelDevelopState &state) const
+{
+    QJsonObject obj;
+    for (const DevelopControl &control : m_developControls) {
+        obj[QLatin1String(control.key)] = state.values[static_cast<size_t>(control.id)];
+    }
+    obj[QStringLiteral("developReconstruct")] = state.reconstructHighlights;
+    obj[QStringLiteral("developTemperatureKelvin")] = state.temperatureKelvin;
+    return obj;
+}
+
+MainWindow::ChannelDevelopState MainWindow::deserializeChannelState(const QJsonObject &obj) const
+{
+    ChannelDevelopState state = defaultChannelDevelopState();
+    for (const DevelopControl &control : m_developControls) {
+        state.values[static_cast<size_t>(control.id)] =
+            obj.value(QLatin1String(control.key)).toInt(control.defaultValue);
+    }
+    state.temperatureKelvin = obj.value(QStringLiteral("developTemperatureKelvin")).toInt(0);
+    state.reconstructHighlights = obj.value(QStringLiteral("developReconstruct")).toBool(true);
+    return state;
+}
+
+void MainWindow::switchChannelMode(superccd::SrChannelMode newMode)
+{
+    if (newMode == m_activeChannelMode) {
+        return;
+    }
+    saveUiToChannelState(m_activeChannelMode);
+    m_activeChannelMode = newMode;
+    {
+        const QSignalBlocker blocker(m_channelModeGroup);
+        if (QAbstractButton *btn = m_channelModeGroup->button(static_cast<int>(newMode))) {
+            btn->setChecked(true);
+        }
+    }
+    loadChannelStateToUi(m_activeChannelMode);
+    updateTransitionCurve();
+    markPresetModified();
+
+    QListWidgetItem *current = m_fileList->currentItem();
+    if (!current || m_lastPreviewedInputPath != listItemPath(current)) {
+        queueAutoPreview();
+        return;
+    }
+
+    const QString inputPath = listItemPath(current);
+    const bool f200 = SuperCCDProcessor::isF200ExrRaw(inputPath);
+    if (f200) {
+        updatePreviewDisplay(true);
+        return;
+    }
+
+    QString error;
+    const bool dualMerged = newMode == superccd::SrChannelMode::Merged && usesDualChannelBlend();
+    const bool needWork =
+        (newMode == superccd::SrChannelMode::SOnly && !m_sScene) ||
+        (newMode == superccd::SrChannelMode::ROnly && !m_rScene) ||
+        (dualMerged && (!m_sScene || !m_rScene)) ||
+        (!dualMerged && newMode == superccd::SrChannelMode::Merged && !m_mergedScene);
+    if (needWork) {
+        m_busy = true;
+        updateControls(true);
+        showStatus(tr("Preparing %1 preview...").arg(
+            newMode == superccd::SrChannelMode::SOnly ? tr("S channel") :
+            (newMode == superccd::SrChannelMode::ROnly ? tr("R channel") : tr("S + R merged"))));
+        QCoreApplication::processEvents();
+    }
+
+    bool ok = true;
+    if (dualMerged) {
+        ok = ensureChannelSceneLoaded(superccd::SrChannelMode::SOnly, inputPath, error) &&
+             ensureChannelSceneLoaded(superccd::SrChannelMode::ROnly, inputPath, error);
+    } else {
+        ok = ensureChannelSceneLoaded(newMode, inputPath, error);
+    }
+
+    if (needWork) {
+        m_busy = false;
+        updateControls(false);
+    }
+    if (!ok) {
+        showStatus(tr("Preview failed: %1").arg(error));
+        return;
+    }
+
+    superccd::SceneImagePtr activeScene =
+        dualMerged ? m_sScene :
+        (newMode == superccd::SrChannelMode::SOnly ? m_sScene :
+         (newMode == superccd::SrChannelMode::ROnly ? m_rScene : m_mergedScene));
+    setCurrentScene(activeScene, inputPath);
+    updatePreviewDisplay(true);
+    showStatus(tr("Switched to %1.").arg(
+        newMode == superccd::SrChannelMode::SOnly ? tr("S Channel") :
+        (newMode == superccd::SrChannelMode::ROnly ? tr("R Channel") : tr("S + R Merged"))));
+}
+
+void MainWindow::onResetCurrentChannelClicked()
+{
+    m_channelDevelop[channelIndex(m_activeChannelMode)] = defaultChannelDevelopState();
+    loadChannelStateToUi(m_activeChannelMode);
+    markPresetModified();
+    updatePreviewDisplay(true);
+    showStatus(tr("Reset %1 develop settings.").arg(
+        m_activeChannelMode == superccd::SrChannelMode::SOnly ? tr("S Channel") :
+        (m_activeChannelMode == superccd::SrChannelMode::ROnly ? tr("R Channel") : tr("Merged"))));
+}
+
+superccd::SrChannelMode MainWindow::currentSrChannelMode() const
+{
+    return m_activeChannelMode;
+}
+
+superccd::SrBlendFormula MainWindow::currentSrBlendFormula() const
+{
+    if (!m_srBlendFormulaCombo) {
+        return superccd::SrBlendFormula::SmoothCurve;
+    }
+    return static_cast<superccd::SrBlendFormula>(m_srBlendFormulaCombo->currentData().toInt());
+}
+
+void MainWindow::updateBlendFormulaUi()
+{
+    if (!m_smoothCurveParamsWidget || !m_s7BlendParamsWidget) {
+        return;
+    }
+    const bool expanded = !m_transitionGroup || m_transitionGroup->isChecked();
+    const superccd::SrBlendFormula formula = currentSrBlendFormula();
+    const bool isSmooth = (formula == superccd::SrBlendFormula::SmoothCurve);
+    m_smoothCurveParamsWidget->setVisible(expanded && isSmooth);
+    m_s7BlendParamsWidget->setVisible(expanded && !isSmooth);
+
+    if (!isSmooth) {
+        const bool usesGamma = (formula != superccd::SrBlendFormula::S7Linear);
+        const bool usesPower = (formula != superccd::SrBlendFormula::S7Simple);
+        m_s7GammaSlider->setEnabled(!m_busy && usesGamma);
+        m_s7GammaSpinBox->setEnabled(!m_busy && usesGamma);
+        m_s7PowerSlider->setEnabled(!m_busy && usesPower);
+        m_s7PowerSpinBox->setEnabled(!m_busy && usesPower);
+    }
+}
+
+void MainWindow::updateTransitionCurve()
+{
+    m_transitionCurveWidget->setParameters(
+        mergeStartFromSlider(m_rTransitionStartSlider->value()),
+        m_rTransitionDelaySlider->value() / 100.0,
+        m_rTransitionSmoothnessSlider->value() / 100.0,
+        m_rMixStrengthSlider->value() / 100.0,
+        currentSrChannelMode(),
+        currentSrBlendFormula(),
+        m_s7MixSlider->value() / 100.0,
+        m_s7GammaSlider->value() / 100.0,
+        m_s7PowerSlider->value() / 100.0);
+}
+
 ConversionSettings MainWindow::currentSettings() const
 {
     ConversionSettings settings;
-    settings.exportMode = ExportMode::RawCfa6MP;
+    settings.exportMode = m_nativeSuperCcdExportCheckBox->isChecked()
+        ? ExportMode::NativeSuperCcdDng
+        : ExportMode::RawCfa6MP;
     settings.previewMethod = currentPreviewMethod();
+    settings.srChannelMode = currentSrChannelMode();
+    settings.srBlendFormula = currentSrBlendFormula();
     settings.rTransitionStart = mergeStartFromSlider(m_rTransitionStartSlider->value());
     settings.rTransitionDelay = static_cast<double>(m_rTransitionDelaySlider->value()) / 100.0;
     settings.rTransitionSmoothness = static_cast<double>(m_rTransitionSmoothnessSlider->value()) / 100.0;
+    settings.rMixStrength = static_cast<double>(m_rMixStrengthSlider->value()) / 100.0;
+    settings.s7Mix = static_cast<double>(m_s7MixSlider->value()) / 100.0;
+    settings.s7Gamma = static_cast<double>(m_s7GammaSlider->value()) / 100.0;
+    settings.s7Power = static_cast<double>(m_s7PowerSlider->value()) / 100.0;
+    settings.rExposureEv = static_cast<double>(m_rExposureSlider->value()) / 100.0;
+    settings.rRedGain = static_cast<double>(m_rRedGainSlider->value()) / 100.0;
+    settings.rBlueGain = static_cast<double>(m_rBlueGainSlider->value()) / 100.0;
     settings.rLumaNoiseReduction = static_cast<double>(m_rLumaNoiseReductionSlider->value()) / 100.0;
     settings.chromaNoiseReduction = static_cast<double>(m_chromaNoiseReductionSlider->value()) / 100.0;
     settings.lumaNoiseReduction = static_cast<double>(m_lumaNoiseReductionSlider->value()) / 100.0;

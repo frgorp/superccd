@@ -25,7 +25,7 @@
 ////////////////////////////////////////////////////////////////
 
 	
-#define TS 512	 // Tile size; the image is processed in square tiles to lower memory requirements and facilitate multi-threading
+#define TS 160	 // Tile size; 160 fits cleanly in L2/L3 cache while preserving exact 16px borders
 // #define CLASS
 
 //void RawImageSource::amaze_demosaic_RT() {  
@@ -89,13 +89,19 @@ void CLASS amaze_demosaic_RT() {
 #endif
 	 t1 = clock();
 	// %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+#ifdef AMAZE_DIRECT_IO
+	const std::vector<float> &amazeInputCfa = *directInputCfa;
+#else
 	std::vector<float> amazeInputCfa(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
-	for (int inputRow=0; inputRow < height; ++inputRow)
+	superccd::parallel::forRows(height, 16, [&](int inputRow, unsigned) {
+		const int rowBase = inputRow * width;
 		for (int inputCol=0; inputCol < width; ++inputCol) {
 			int inputColor = FC(inputRow,inputCol);
-			int inputIndex = inputRow*width+inputCol;
-			amazeInputCfa[static_cast<std::size_t>(inputIndex)] = image[inputIndex][inputColor]/65535.0f;
+			int inputIndex = rowBase+inputCol;
+			amazeInputCfa[static_cast<std::size_t>(inputIndex)] = image[inputIndex][inputColor]*(1.0f/65535.0f);
 		}
+	});
+#endif
 
 	struct AmazeTile {
 		int top;
@@ -106,7 +112,10 @@ void CLASS amaze_demosaic_RT() {
 		for (int tileLeft=winx-16; tileLeft < winx+width; tileLeft += TS-32)
 			amazeTiles.push_back({tileTop, tileLeft});
 
-	superccd::parallel::forRanges(0, amazeTiles.size(), 1, [&](std::size_t tileBegin, std::size_t tileEnd, unsigned) {
+	std::atomic<std::size_t> nextTileIndex{0};
+	const unsigned workerCount = static_cast<unsigned>(
+		std::min<std::size_t>(superccd::parallel::availableWorkers(), amazeTiles.size()));
+	superccd::parallel::forRanges(0, workerCount, 1, [&](std::size_t, std::size_t, unsigned) {
 	//position of top/left corner of the tile
 	int top, left;
 	// beginning of storage block for tile
@@ -228,7 +237,11 @@ void CLASS amaze_demosaic_RT() {
   omp_set_num_threads(4);
      omp_set_dynamic(9);
 */
-	for (std::size_t tileIndex=tileBegin; tileIndex < tileEnd; ++tileIndex) {
+	for (;;) {
+			const std::size_t tileIndex = nextTileIndex.fetch_add(1, std::memory_order_relaxed);
+			if (tileIndex >= amazeTiles.size()) {
+				break;
+			}
 			top = amazeTiles[tileIndex].top;
 			left = amazeTiles[tileIndex].left;
 			//location of tile bottom edge
@@ -406,15 +419,51 @@ void CLASS amaze_demosaic_RT() {
 			//end of border fill
 			// %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
+			// Skip completely empty (all-zero) tiles, e.g. the black corners outside
+			// the 45-degree SuperCCD sensor diamond.
+			bool tileHasSignal = false;
+			for (rr = 0; rr < rr1 && !tileHasSignal; ++rr) {
+				const float *cfaRow = cfa + rr * TS;
+				for (cc = 0; cc < cc1; ++cc) {
+					if (cfaRow[cc] > 0.0f) {
+						tileHasSignal = true;
+						break;
+					}
+				}
+			}
+			if (!tileHasSignal) {
+#ifdef AMAZE_DIRECT_IO
+				for (rr = 16; rr < rr1 - 16; ++rr) {
+					const std::size_t dstOffset =
+						(static_cast<std::size_t>(rr + top) * static_cast<std::size_t>(width) +
+						 static_cast<std::size_t>(16 + left)) * 3;
+					std::fill_n(directOutputRgb + dstOffset,
+								static_cast<std::size_t>(cc1 - 32) * 3,
+								uint16_t{0});
+				}
+#else
+				for (rr = 16; rr < rr1 - 16; ++rr) {
+					for (row = rr + top, cc = 16; cc < cc1 - 16; ++cc) {
+						col = cc + left;
+						indx = row * width + col;
+						image[indx][0] = 0;
+						image[indx][1] = 0;
+						image[indx][2] = 0;
+					}
+				}
+#endif
+				continue;
+			}
+
 			for (rr=1; rr < rr1-1; rr++)
 				for (cc=1, indx=(rr)*TS+cc; cc < cc1-1; cc++, indx++) {
 					
-					delh[indx] = fabs(cfa[indx+1]-cfa[indx-1]);
-					delv[indx] = fabs(cfa[indx+v1]-cfa[indx-v1]);
+					delh[indx] = fabsf(cfa[indx+1]-cfa[indx-1]);
+					delv[indx] = fabsf(cfa[indx+v1]-cfa[indx-v1]);
 					delhsq[indx] = SQR(delh[indx]);
 					delvsq[indx] = SQR(delv[indx]);
-					delp[indx] = fabs(cfa[indx+p1]-cfa[indx-p1]);
-					delm[indx] = fabs(cfa[indx+m1]-cfa[indx-m1]);
+					delp[indx] = fabsf(cfa[indx+p1]-cfa[indx-p1]);
+					delm[indx] = fabsf(cfa[indx+m1]-cfa[indx-m1]);
 					
 				}
 
@@ -460,15 +509,15 @@ void CLASS amaze_demosaic_RT() {
 					crr = cfa[indx+1]*(dirwts[indx+2][1]+dirwts[indx][1])/(dirwts[indx+2][1]*(eps+cfa[indx])+dirwts[indx][1]*(eps+cfa[indx+2]));
 
 					//guha= HCLIP(cfa[indx-v1]); /*0.5*(cfa[indx]-cfa[indx-v2]);*/
-					guha=MIN(clip_pt,cfa[indx-v1])+0.5*(cfa[indx]-cfa[indx-v2]);
-					gdha=MIN(clip_pt,cfa[indx+v1])+0.5*(cfa[indx]-cfa[indx+v2]);
-					glha=MIN(clip_pt,cfa[indx-1])+0.5*(cfa[indx]-cfa[indx-2]);
-					grha=MIN(clip_pt,cfa[indx+1])+0.5*(cfa[indx]-cfa[indx+2]);
+					guha=MIN(clip_pt,cfa[indx-v1])+0.5f*(cfa[indx]-cfa[indx-v2]);
+					gdha=MIN(clip_pt,cfa[indx+v1])+0.5f*(cfa[indx]-cfa[indx+v2]);
+					glha=MIN(clip_pt,cfa[indx-1])+0.5f*(cfa[indx]-cfa[indx-2]);
+					grha=MIN(clip_pt,cfa[indx+1])+0.5f*(cfa[indx]-cfa[indx+2]);
 
-					if (fabs(1-cru)<arthresh) {guar=cfa[indx]*cru;} else {guar=guha;}
-					if (fabs(1-crd)<arthresh) {gdar=cfa[indx]*crd;} else {gdar=gdha;}
-					if (fabs(1-crl)<arthresh) {glar=cfa[indx]*crl;} else {glar=glha;}
-					if (fabs(1-crr)<arthresh) {grar=cfa[indx]*crr;} else {grar=grha;}
+					if (fabsf(1-cru)<arthresh) {guar=cfa[indx]*cru;} else {guar=guha;}
+					if (fabsf(1-crd)<arthresh) {gdar=cfa[indx]*crd;} else {gdar=gdha;}
+					if (fabsf(1-crl)<arthresh) {glar=cfa[indx]*crl;} else {glar=glha;}
+					if (fabsf(1-crr)<arthresh) {grar=cfa[indx]*crr;} else {grar=grha;}
 					
 					hwt = dirwts[indx-1][1]/(dirwts[indx-1][1]+dirwts[indx+1][1]);
 					vwt = dirwts[indx-v1][0]/(dirwts[indx+v1][0]+dirwts[indx-v1][0]);
@@ -484,7 +533,7 @@ void CLASS amaze_demosaic_RT() {
 					vcdalt[indx] = sgn*(Gintvha-cfa[indx]);
 					hcdalt[indx] = sgn*(Ginthha-cfa[indx]);
 					
-					if (cfa[indx] > 0.8*clip_pt || Gintvha > 0.8*clip_pt || Ginthha > 0.8*clip_pt) {
+					if (cfa[indx] > 0.8f*clip_pt || Gintvha > 0.8f*clip_pt || Ginthha > 0.8f*clip_pt) {
 						//use HA if highlights are (nearly) clipped
 						guar=guha; gdar=gdha; glar=glha; grar=grha;
 						vcd[indx]=vcdalt[indx]; hcd[indx]=hcdalt[indx];
@@ -615,7 +664,7 @@ void CLASS amaze_demosaic_RT() {
 
 					//if both agree on interpolation direction, choose the one with strongest directional discrimination;
 					//otherwise, choose the u/d and l/r difference fluctuation weights
-					if ((0.5-varwt)*(0.5-diffwt)>0 && fabs(0.5-diffwt)<fabs(0.5-varwt)) {hvwt[indx]=varwt;} else {hvwt[indx]=diffwt;}
+					if ((0.5f-varwt)*(0.5f-diffwt)>0 && fabsf(0.5f-diffwt)<fabsf(0.5f-varwt)) {hvwt[indx]=varwt;} else {hvwt[indx]=diffwt;}
 					
 					//hvwt[indx]=varwt;
 				}
@@ -689,10 +738,10 @@ void CLASS amaze_demosaic_RT() {
 							for (j=-6; j<7; j+=2) {
 								indx1=(rr+i)*TS+cc+j;
 								if (nyquist[indx1]) {
-									sumh += cfa[indx1]-0.5*(cfa[indx1-1]+cfa[indx1+1]);
-									sumv += cfa[indx1]-0.5*(cfa[indx1-v1]+cfa[indx1+v1]);
-									sumsqh += 0.5*(SQR(cfa[indx1]-cfa[indx1-1])+SQR(cfa[indx1]-cfa[indx1+1]));
-									sumsqv += 0.5*(SQR(cfa[indx1]-cfa[indx1-v1])+SQR(cfa[indx1]-cfa[indx1+v1]));
+									sumh += cfa[indx1]-0.5f*(cfa[indx1-1]+cfa[indx1+1]);
+									sumv += cfa[indx1]-0.5f*(cfa[indx1-v1]+cfa[indx1+v1]);
+									sumsqh += 0.5f*(SQR(cfa[indx1]-cfa[indx1-1])+SQR(cfa[indx1]-cfa[indx1+1]));
+									sumsqv += 0.5f*(SQR(cfa[indx1]-cfa[indx1-v1])+SQR(cfa[indx1]-cfa[indx1+v1]));
 									areawt +=1;
 								}
 							}
@@ -716,9 +765,9 @@ void CLASS amaze_demosaic_RT() {
 				for (cc=8+(FC(rr,2)&1),indx=rr*TS+cc; cc<cc1-8; cc+=2,indx+=2) {
 
 					//first ask if one gets more directional discrimination from nearby B/R sites
-					hvwtalt = 0.25*(hvwt[indx-m1]+hvwt[indx+p1]+hvwt[indx-p1]+hvwt[indx+m1]);
-					vo=fabs(0.5-hvwt[indx]);
-					ve=fabs(0.5-hvwtalt);
+					hvwtalt = 0.25f*(hvwt[indx-m1]+hvwt[indx+p1]+hvwt[indx-p1]+hvwt[indx+m1]);
+					vo=fabsf(0.5f-hvwt[indx]);
+					ve=fabsf(0.5f-hvwtalt);
 					if (vo<ve) {hvwt[indx]=hvwtalt;}//a better result was obtained from the neighbors
 					
 					
@@ -730,8 +779,8 @@ void CLASS amaze_demosaic_RT() {
 
 					//local curvature in G (preparation for nyquist refinement step)
 					if (nyquist[indx]) {
-						Dgrbh2[indx] = SQR(rgb[indx][1] - 0.5*(rgb[indx-1][1]+rgb[indx+1][1]));
-						Dgrbv2[indx] = SQR(rgb[indx][1] - 0.5*(rgb[indx-v1][1]+rgb[indx+v1][1]));
+						Dgrbh2[indx] = SQR(rgb[indx][1] - 0.5f*(rgb[indx-1][1]+rgb[indx+1][1]));
+						Dgrbv2[indx] = SQR(rgb[indx][1] - 0.5f*(rgb[indx-v1][1]+rgb[indx+v1][1]));
 					} else {
 						Dgrbh2[indx] = Dgrbv2[indx] = 0;
 					}
@@ -799,14 +848,14 @@ void CLASS amaze_demosaic_RT() {
 					crsw=2*(cfa[indx-p1])/(eps+cfa[indx]+(cfa[indx-p2]));
 
 					//assign B/R at R/B sites
-					if (fabs(1-crse)<arthresh) {rbse=cfa[indx]*crse;}//use this if more precise diag interp is necessary
-					else {rbse=(cfa[indx+m1])+0.5*(cfa[indx]-cfa[indx+m2]);}
-					if (fabs(1-crnw)<arthresh) {rbnw=cfa[indx]*crnw;}
-					else {rbnw=(cfa[indx-m1])+0.5*(cfa[indx]-cfa[indx-m2]);}
-					if (fabs(1-crne)<arthresh) {rbne=cfa[indx]*crne;}
-					else {rbne=(cfa[indx+p1])+0.5*(cfa[indx]-cfa[indx+p2]);}
-					if (fabs(1-crsw)<arthresh) {rbsw=cfa[indx]*crsw;}
-					else {rbsw=(cfa[indx-p1])+0.5*(cfa[indx]-cfa[indx-p2]);}
+					if (fabsf(1-crse)<arthresh) {rbse=cfa[indx]*crse;}//use this if more precise diag interp is necessary
+					else {rbse=(cfa[indx+m1])+0.5f*(cfa[indx]-cfa[indx+m2]);}
+					if (fabsf(1-crnw)<arthresh) {rbnw=cfa[indx]*crnw;}
+					else {rbnw=(cfa[indx-m1])+0.5f*(cfa[indx]-cfa[indx-m2]);}
+					if (fabsf(1-crne)<arthresh) {rbne=cfa[indx]*crne;}
+					else {rbne=(cfa[indx+p1])+0.5f*(cfa[indx]-cfa[indx+p2]);}
+					if (fabsf(1-crsw)<arthresh) {rbsw=cfa[indx]*crsw;}
+					else {rbsw=(cfa[indx-p1])+0.5f*(cfa[indx]-cfa[indx-p2]);}
 
 					wtse= eps+delm[indx]+delm[indx+m1]+delm[indx+m2];//same as for wtu,wtd,wtl,wtr
 					wtnw= eps+delm[indx]+delm[indx-m1]+delm[indx-m2];
@@ -854,17 +903,17 @@ void CLASS amaze_demosaic_RT() {
 				for (cc=10+(FC(rr,2)&1),indx=rr*TS+cc; cc<cc1-10; cc+=2,indx+=2) {
 
 					//first ask if one gets more directional discrimination from nearby B/R sites
-					pmwtalt = 0.25*(pmwt[indx-m1]+pmwt[indx+p1]+pmwt[indx-p1]+pmwt[indx+m1]);
-					vo=fabs(0.5-pmwt[indx]);
-					ve=fabs(0.5-pmwtalt);
+					pmwtalt = 0.25f*(pmwt[indx-m1]+pmwt[indx+p1]+pmwt[indx-p1]+pmwt[indx+m1]);
+					vo=fabsf(0.5f-pmwt[indx]);
+					ve=fabsf(0.5f-pmwtalt);
 					if (vo<ve) {pmwt[indx]=pmwtalt;}//a better result was obtained from the neighbors
-					rbint[indx] = 0.5*(cfa[indx] + rbm[indx]*(1-pmwt[indx]) + rbp[indx]*pmwt[indx]);//this is R+B, interpolated
+					rbint[indx] = 0.5f*(cfa[indx] + rbm[indx]*(1-pmwt[indx]) + rbp[indx]*pmwt[indx]);//this is R+B, interpolated
 				}
 
 			for (rr=12; rr<rr1-12; rr++)
 				for (cc=12+(FC(rr,2)&1),indx=rr*TS+cc; cc<cc1-12; cc+=2,indx+=2) {	
 						
-					if (fabs(0.5-pmwt[indx])<fabs(0.5-hvwt[indx]) ) continue;
+					if (fabsf(0.5f-pmwt[indx])<fabsf(0.5f-hvwt[indx]) ) continue;
 
 					//now interpolate G vertically/horizontally using R+B values
 					//unfortunately, since G interpolation cannot be done diagonally this may lead to color shifts
@@ -876,14 +925,14 @@ void CLASS amaze_demosaic_RT() {
 					crr = cfa[indx+1]*2/(eps+rbint[indx]+rbint[indx+2]);
 
 					//interpolated G via adaptive ratios or Hamilton-Adams in each cardinal direction
-					if (fabs(1-cru)<arthresh) {gu=rbint[indx]*cru;} 
-					else {gu=cfa[indx-v1]+0.5*(rbint[indx]-rbint[indx-v2]);}
-					if (fabs(1-crd)<arthresh) {gd=rbint[indx]*crd;} 
-					else {gd=cfa[indx+v1]+0.5*(rbint[indx]-rbint[indx+v2]);}
-					if (fabs(1-crl)<arthresh) {gl=rbint[indx]*crl;} 
-					else {gl=cfa[indx-1]+0.5*(rbint[indx]-rbint[indx-2]);}
-					if (fabs(1-crr)<arthresh) {gr=rbint[indx]*crr;} 
-					else {gr=cfa[indx+1]+0.5*(rbint[indx]-rbint[indx+2]);}
+					if (fabsf(1-cru)<arthresh) {gu=rbint[indx]*cru;} 
+					else {gu=cfa[indx-v1]+0.5f*(rbint[indx]-rbint[indx-v2]);}
+					if (fabsf(1-crd)<arthresh) {gd=rbint[indx]*crd;} 
+					else {gd=cfa[indx+v1]+0.5f*(rbint[indx]-rbint[indx+v2]);}
+					if (fabsf(1-crl)<arthresh) {gl=rbint[indx]*crl;} 
+					else {gl=cfa[indx-1]+0.5f*(rbint[indx]-rbint[indx-2]);}
+					if (fabsf(1-crr)<arthresh) {gr=rbint[indx]*crr;} 
+					else {gr=cfa[indx+1]+0.5f*(rbint[indx]-rbint[indx+2]);}
 
 					//gu=rbint[indx]*cru;
 					//gd=rbint[indx]*crd;
@@ -941,17 +990,17 @@ void CLASS amaze_demosaic_RT() {
 				}
 			for (rr=12; rr<rr1-12; rr++)
 				for (cc=12+(FC(rr,2)&1),indx=rr*TS+cc,c=1-FC(rr,cc)/2; cc<cc1-12; cc+=2,indx+=2) {
-					wtnw=1.0/(eps+fabs(Dgrb[indx-m1][c]-Dgrb[indx+m1][c])+fabs(Dgrb[indx-m1][c]-Dgrb[indx-m3][c])+fabs(Dgrb[indx+m1][c]-Dgrb[indx-m3][c]));
-					wtne=1.0/(eps+fabs(Dgrb[indx+p1][c]-Dgrb[indx-p1][c])+fabs(Dgrb[indx+p1][c]-Dgrb[indx+p3][c])+fabs(Dgrb[indx-p1][c]-Dgrb[indx+p3][c]));
-					wtsw=1.0/(eps+fabs(Dgrb[indx-p1][c]-Dgrb[indx+p1][c])+fabs(Dgrb[indx-p1][c]-Dgrb[indx+m3][c])+fabs(Dgrb[indx+p1][c]-Dgrb[indx-p3][c]));
-					wtse=1.0/(eps+fabs(Dgrb[indx+m1][c]-Dgrb[indx-m1][c])+fabs(Dgrb[indx+m1][c]-Dgrb[indx-p3][c])+fabs(Dgrb[indx-m1][c]-Dgrb[indx+m3][c]));
+					wtnw=1.0f/(eps+fabsf(Dgrb[indx-m1][c]-Dgrb[indx+m1][c])+fabsf(Dgrb[indx-m1][c]-Dgrb[indx-m3][c])+fabsf(Dgrb[indx+m1][c]-Dgrb[indx-m3][c]));
+					wtne=1.0f/(eps+fabsf(Dgrb[indx+p1][c]-Dgrb[indx-p1][c])+fabsf(Dgrb[indx+p1][c]-Dgrb[indx+p3][c])+fabsf(Dgrb[indx-p1][c]-Dgrb[indx+p3][c]));
+					wtsw=1.0f/(eps+fabsf(Dgrb[indx-p1][c]-Dgrb[indx+p1][c])+fabsf(Dgrb[indx-p1][c]-Dgrb[indx+m3][c])+fabsf(Dgrb[indx+p1][c]-Dgrb[indx-p3][c]));
+					wtse=1.0f/(eps+fabsf(Dgrb[indx+m1][c]-Dgrb[indx-m1][c])+fabsf(Dgrb[indx+m1][c]-Dgrb[indx-p3][c])+fabsf(Dgrb[indx-m1][c]-Dgrb[indx+m3][c]));
 
 					//Dgrb[indx][c]=(wtnw*Dgrb[indx-m1][c]+wtne*Dgrb[indx+p1][c]+wtsw*Dgrb[indx-p1][c]+wtse*Dgrb[indx+m1][c])/(wtnw+wtne+wtsw+wtse);
 
-					Dgrb[indx][c]=(wtnw*(1.325*Dgrb[indx-m1][c]-0.175*Dgrb[indx-m3][c]-0.075*Dgrb[indx-m1-2][c]-0.075*Dgrb[indx-m1-v2][c] )+ \
-								   wtne*(1.325*Dgrb[indx+p1][c]-0.175*Dgrb[indx+p3][c]-0.075*Dgrb[indx+p1+2][c]-0.075*Dgrb[indx+p1+v2][c] )+ \
-								   wtsw*(1.325*Dgrb[indx-p1][c]-0.175*Dgrb[indx-p3][c]-0.075*Dgrb[indx-p1-2][c]-0.075*Dgrb[indx-p1-v2][c] )+ \
-								   wtse*(1.325*Dgrb[indx+m1][c]-0.175*Dgrb[indx+m3][c]-0.075*Dgrb[indx+m1+2][c]-0.075*Dgrb[indx+m1+v2][c] ))/(wtnw+wtne+wtsw+wtse);
+					Dgrb[indx][c]=(wtnw*(1.325f*Dgrb[indx-m1][c]-0.175f*Dgrb[indx-m3][c]-0.075f*Dgrb[indx-m1-2][c]-0.075f*Dgrb[indx-m1-v2][c] )+ \
+								   wtne*(1.325f*Dgrb[indx+p1][c]-0.175f*Dgrb[indx+p3][c]-0.075f*Dgrb[indx+p1+2][c]-0.075f*Dgrb[indx+p1+v2][c] )+ \
+								   wtsw*(1.325f*Dgrb[indx-p1][c]-0.175f*Dgrb[indx-p3][c]-0.075f*Dgrb[indx-p1-2][c]-0.075f*Dgrb[indx-p1-v2][c] )+ \
+								   wtse*(1.325f*Dgrb[indx+m1][c]-0.175f*Dgrb[indx+m3][c]-0.075f*Dgrb[indx+m1+2][c]-0.075f*Dgrb[indx+m1+v2][c] ))/(wtnw+wtne+wtsw+wtse);
 				}
 			for (rr=12; rr<rr1-12; rr++)
 				for (cc=12+(FC(rr,1)&1),indx=rr*TS+cc,c=FC(rr,cc+1)/2; cc<cc1-12; cc+=2,indx+=2)
@@ -977,16 +1026,17 @@ void CLASS amaze_demosaic_RT() {
 					col = cc + left;
 					indx = (row)*width + col;
 
-					//indx=rr*TS+cc;
-
-					//red[row][col] = CLIP((int)(65535.0f*rgb[indx][0] + 0.5f));
-					//green[row][col] = CLIP((int)(65535.0f*rgb[indx][1] + 0.5f));
-					//blue[row][col] = CLIP((int)(65535.0f*rgb[indx][2] + 0.5f));
-
-					//for dcraw implementation
+#ifdef AMAZE_DIRECT_IO
+					uint16_t *dst = directOutputRgb + static_cast<std::size_t>(indx) * 3;
+					const float *srcRgb = rgb[rr*TS+cc];
+					dst[0] = static_cast<uint16_t>(CLIP((int)(65535.0f*srcRgb[0] + 0.5f)));
+					dst[1] = static_cast<uint16_t>(CLIP((int)(65535.0f*srcRgb[1] + 0.5f)));
+					dst[2] = static_cast<uint16_t>(CLIP((int)(65535.0f*srcRgb[2] + 0.5f)));
+#else
 					for (c=0; c<3; c++){
 						image[indx][c] = CLIP((int)(65535.0f*rgb[rr*TS+cc][c] + 0.5f)); 
 					} 
+#endif
 
 
 				}

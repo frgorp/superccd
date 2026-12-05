@@ -20,6 +20,7 @@ class QSlider;
 class QScrollArea;
 class QCheckBox;
 class QComboBox;
+class QGroupBox;
 class QButtonGroup;
 class QCloseEvent;
 class QVBoxLayout;
@@ -66,8 +67,10 @@ private slots:
     void onPresetSelected(int index);
     void onSavePresetClicked();
     void onResetPresetClicked();
+    void onResetCurrentChannelClicked();
     void onAutoPreviewTimer();
     void showPreviewWindow();
+    void togglePreviewDocked();
     void onShowExposureToolsToggled(bool enabled);
 
 private:
@@ -100,6 +103,29 @@ private:
         QDoubleSpinBox *spinBox = nullptr;
     };
 
+    // Independent develop state kept per channel (Merged, S Only, R Only).
+    struct ChannelDevelopState {
+        std::array<int, static_cast<size_t>(Develop::Count)> values{};
+        int temperatureKelvin = 0; // 0 = as shot
+        bool reconstructHighlights = true;
+    };
+
+    static size_t channelIndex(superccd::SrChannelMode mode);
+    ChannelDevelopState defaultChannelDevelopState() const;
+    void saveUiToChannelState(superccd::SrChannelMode mode);
+    void loadChannelStateToUi(superccd::SrChannelMode mode);
+    void updateActiveChannelBanner();
+    void switchChannelMode(superccd::SrChannelMode newMode);
+    superccd::EditParams editParamsFromState(const ChannelDevelopState &state) const;
+    superccd::EditParams editParamsForChannel(superccd::SrChannelMode mode) const;
+    superccd::SrMergeParams currentSrMergeParams() const;
+    bool usesDualChannelBlend() const;
+    bool ensureChannelSceneLoaded(superccd::SrChannelMode mode,
+                                  const QString &inputPath,
+                                  QString &error);
+    QJsonObject serializeChannelState(const ChannelDevelopState &state) const;
+    ChannelDevelopState deserializeChannelState(const QJsonObject &obj) const;
+
     DevelopControl &developControl(Develop id);
     const DevelopControl &developControl(Develop id) const;
     void addDevelopControl(Develop id,
@@ -123,6 +149,10 @@ private:
     void showStatus(const QString &message);
     QRect currentPreviewVisibleRect() const;
     void pushExposureToolsFromCache();
+    superccd::SrChannelMode currentSrChannelMode() const;
+    superccd::SrBlendFormula currentSrBlendFormula() const;
+    void updateBlendFormulaUi();
+    void updateTransitionCurve();
     ConversionSettings currentSettings() const;
     void applyParameterSettings(const ConversionSettings &settings);
     void loadPreset(const QString &name);
@@ -143,12 +173,31 @@ private:
                         QString &error);
     void loadImageSettingsForCurrentFile();
     void saveImageSettingsForCurrentFile();
+    void scheduleImageSettingsSave();
+    void flushPendingImageSettingsSave();
 
     QListWidget *m_fileList;
     QLineEdit *m_outputFolder;
+    QButtonGroup *m_channelModeGroup = nullptr;
+    QPushButton *m_channelMergedButton = nullptr;
+    QPushButton *m_channelSButton = nullptr;
+    QPushButton *m_channelRButton = nullptr;
+    QLabel *m_activeChannelBanner = nullptr;
+    QPushButton *m_resetChannelButton = nullptr;
+    QGroupBox *m_transitionGroup = nullptr;
+    QComboBox *m_srBlendFormulaCombo = nullptr;
+    QWidget *m_smoothCurveParamsWidget = nullptr;
+    QWidget *m_s7BlendParamsWidget = nullptr;
     QSlider *m_rTransitionStartSlider;
     QSlider *m_rTransitionDelaySlider;
     QSlider *m_rTransitionSmoothnessSlider;
+    QSlider *m_rMixStrengthSlider;
+    QSlider *m_s7MixSlider = nullptr;
+    QSlider *m_s7GammaSlider = nullptr;
+    QSlider *m_s7PowerSlider = nullptr;
+    QSlider *m_rExposureSlider;
+    QSlider *m_rRedGainSlider;
+    QSlider *m_rBlueGainSlider;
     QSlider *m_rLumaNoiseReductionSlider;
     QSlider *m_chromaNoiseReductionSlider;
     QSlider *m_previewZoomSlider;
@@ -163,6 +212,12 @@ private:
     QCheckBox *m_showExposureToolsCheckBox;
     ExposureToolsWindow *m_exposureToolsWindow;
     QWidget *m_previewWindow;
+    QVBoxLayout *m_previewWindowLayout = nullptr;
+    QWidget *m_previewDockHost = nullptr;
+    QVBoxLayout *m_previewDockLayout = nullptr;
+    QWidget *m_previewPoppedOutBanner = nullptr;
+    bool m_previewDocked = true;
+    QPushButton *m_dockPreviewButton = nullptr;
     QScrollArea *m_previewScrollArea;
     PreviewCanvas *m_previewLabel;
     QPushButton *m_showPreviewButton;
@@ -170,9 +225,11 @@ private:
     QPushButton *m_exportPreviewButton;
     QPushButton *m_convertCurrentButton;
     QPushButton *m_convertAllButton;
+    QWidget *m_f200RafRow = nullptr;
     QPushButton *m_exportRafButton;
     QPushButton *m_exportAllRafButton;
     QCheckBox *m_exportPlaneImagesCheckBox;
+    QCheckBox *m_nativeSuperCcdExportCheckBox;
     QComboBox *m_presetCombo;
     QPushButton *m_savePresetButton;
     QPushButton *m_resetPresetButton;
@@ -184,24 +241,29 @@ private:
     QLabel *m_statusLabel;
     QTimer *m_statusClearTimer;
     QTimer *m_autoPreviewTimer;
-    // Coalesces the (relatively expensive) "build the adjusted 8-bit
-    // image and push it to the exposure tools" path so it runs at most
-    // once per ~75 ms while the user is dragging a preview slider.
-    // Without this, every valueChanged tick runs the full
-    // applyDisplayAdjustments() pipeline over the whole preview, which
-    // is the dominant cost on the Raspberry Pi.
     QTimer *m_exposureScopeTimer;
-    // What m_adjustedDisplayImage was rendered from, so the scopes can skip a
-    // rebuild when only the scroll position or zoom changed.
+    QTimer *m_settingsSaveTimer;
+    bool m_settingsSavePending = false;
+    QString m_pendingSettingsFolder;
+    QString m_pendingSettingsFilename;
+    QJsonObject m_pendingSettingsJson;
     superccd::SceneImagePtr m_scopeScene;
     superccd::EditParams m_scopeParams;
     QSpinBox *m_rTransitionStartSpinBox;
     QSpinBox *m_rTransitionDelaySpinBox;
     QSpinBox *m_rTransitionSmoothnessSpinBox;
+    QSpinBox *m_rMixStrengthSpinBox;
+    QDoubleSpinBox *m_s7MixSpinBox = nullptr;
+    QDoubleSpinBox *m_s7GammaSpinBox = nullptr;
+    QDoubleSpinBox *m_s7PowerSpinBox = nullptr;
+    QDoubleSpinBox *m_rExposureSpinBox;
+    QDoubleSpinBox *m_rRedGainSpinBox;
+    QDoubleSpinBox *m_rBlueGainSpinBox;
     QSpinBox *m_rLumaNoiseReductionSpinBox;
     QSpinBox *m_chromaNoiseReductionSpinBox;
     QSlider *m_lumaNoiseReductionSlider = nullptr;
-    // F200EXR dead pixels: removal, and the camera's saved map.
+    // F200EXR dead pixels (hidden unless an F200EXR file is selected).
+    QWidget *m_f200DefectsSection = nullptr;
     QCheckBox *m_removeDefectsCheckBox = nullptr;
     QPushButton *m_markDefectButton = nullptr;
     QPushButton *m_learnDefectsButton = nullptr;
@@ -212,6 +274,8 @@ private:
     TransitionCurveWidget *m_transitionCurveWidget;
     QSpinBox *m_previewZoomSpinBox;
     std::array<DevelopControl, static_cast<size_t>(Develop::Count)> m_developControls;
+    std::array<ChannelDevelopState, 3> m_channelDevelop;
+    superccd::SrChannelMode m_activeChannelMode = superccd::SrChannelMode::Merged;
     QSlider *m_temperatureSlider = nullptr;
     QSpinBox *m_temperatureSpinBox = nullptr;
     QPushButton *m_temperatureAsShotButton = nullptr;
@@ -219,6 +283,9 @@ private:
     QCheckBox *m_reconstructCheckBox = nullptr;
     QString m_reconstructToolTip;
     superccd::SceneImagePtr m_scene;
+    superccd::SceneImagePtr m_mergedScene;
+    superccd::SceneImagePtr m_sScene;
+    superccd::SceneImagePtr m_rScene;
     QImage m_adjustedDisplayImage;
     bool m_previewDragging = false;
     QPoint m_lastPreviewDragPos;

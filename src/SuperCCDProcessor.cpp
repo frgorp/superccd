@@ -11,6 +11,7 @@
 #include "PreviewPixelCorrection.h"
 #include "SceneDenoise.h"
 #include "SrMerge.h"
+#include "SuperCCDNativeLayout.h"
 
 #include <libraw/libraw.h>
 #include <QElapsedTimer>
@@ -320,16 +321,19 @@ void logProcessing(const char *format, ...)
     localtime_r(&t, &localTime);
 #endif
     strftime(timestr, sizeof(timestr), "%Y-%m-%dT%H:%M:%S", &localTime);
-    QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    if (dir.isEmpty()) {
-        dir = QDir::homePath();
+    static QByteArray cachedLogPathUtf8;
+    if (cachedLogPathUtf8.isEmpty()) {
+        QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        if (dir.isEmpty()) {
+            dir = QDir::homePath();
+        }
+        QDir d(dir);
+        if (!d.exists()) {
+            d.mkpath(dir);
+        }
+        cachedLogPathUtf8 = d.filePath(QStringLiteral("processing.log")).toUtf8();
     }
-    QDir d(dir);
-    if (!d.exists()) {
-        d.mkpath(dir);
-    }
-    const QString logPath = d.filePath(QStringLiteral("processing.log"));
-    FILE *f = fopen(logPath.toUtf8().constData(), "a");
+    FILE *f = fopen(cachedLogPathUtf8.constData(), "a");
     if (f) {
         fprintf(f, "%s - ", timestr);
         vfprintf(f, format, args);
@@ -1568,7 +1572,11 @@ bool rectifyDemosaicedRgb(const std::vector<uint16_t> &rgb,
 
     for (int row = 0; row < height; ++row) {
         const auto [start, end] = rowBounds(row);
-        for (int col = start; col < end; ++col) {
+        if (start >= end) {
+            continue;
+        }
+        const int endpoints[2] = {start, end - 1};
+        for (int col : endpoints) {
             const double nativeX =
                 static_cast<double>(fujiWidth - row + col) * kInvSqrt2;
             const double nativeY =
@@ -1591,6 +1599,14 @@ bool rectifyDemosaicedRgb(const std::vector<uint16_t> &rgb,
     const size_t nativePixelCount =
         static_cast<size_t>(nativeWidth) * static_cast<size_t>(nativeHeight);
 
+    auto isInsideDiamond = [&](int x, int y) {
+        if (y < 0 || y >= height || x < 0 || x >= width) {
+            return false;
+        }
+        const auto [start, end] = rowBounds(y);
+        return x >= start && x < end;
+    };
+
     auto sampleRgb = [&](double srcX, double srcY, float out[3]) {
         if (srcX < 0.0 || srcX > static_cast<double>(width - 1) ||
             srcY < 0.0 || srcY > static_cast<double>(height - 1)) {
@@ -1602,47 +1618,38 @@ bool rectifyDemosaicedRgb(const std::vector<uint16_t> &rgb,
         const int y0 = static_cast<int>(std::floor(srcY));
         const int x1 = std::min(x0 + 1, width - 1);
         const int y1 = std::min(y0 + 1, height - 1);
-        const double fx = srcX - static_cast<double>(x0);
-        const double fy = srcY - static_cast<double>(y0);
+        const float fx = static_cast<float>(srcX - static_cast<double>(x0));
+        const float fy = static_cast<float>(srcY - static_cast<double>(y0));
 
-        auto isInsideDiamond = [&](int x, int y) {
-            if (y < 0 || y >= height || x < 0 || x >= width) {
-                return false;
-            }
-            const auto [start, end] = rowBounds(y);
-            return x >= start && x < end;
-        };
-        auto pixelAt = [&](int x, int y, int channel) -> double {
-            const size_t idx =
-                (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 3
-                + static_cast<size_t>(channel);
-            return static_cast<double>(rgb[idx]);
-        };
+        const float w00 = (1.0f - fx) * (1.0f - fy);
+        const float w10 = fx * (1.0f - fy);
+        const float w01 = (1.0f - fx) * fy;
+        const float w11 = fx * fy;
 
-        for (int channel = 0; channel < 3; ++channel) {
-            double weightedSum = 0.0;
-            double weightSum = 0.0;
-            const struct {
-                int x;
-                int y;
-                double weight;
-            } taps[4] = {
-                {x0, y0, (1.0 - fx) * (1.0 - fy)},
-                {x1, y0, fx * (1.0 - fy)},
-                {x0, y1, (1.0 - fx) * fy},
-                {x1, y1, fx * fy}
-            };
-            for (const auto &tap : taps) {
-                if (tap.weight <= 0.0 || !isInsideDiamond(tap.x, tap.y)) {
-                    continue;
-                }
-                weightedSum += pixelAt(tap.x, tap.y, channel) * tap.weight;
-                weightSum += tap.weight;
-            }
-            out[channel] = weightSum > 0.0
-                ? static_cast<float>(weightedSum / weightSum) * codeScale
-                : 0.0f;
+        const bool in00 = w00 > 0.0f && isInsideDiamond(x0, y0);
+        const bool in10 = w10 > 0.0f && isInsideDiamond(x1, y0);
+        const bool in01 = w01 > 0.0f && isInsideDiamond(x0, y1);
+        const bool in11 = w11 > 0.0f && isInsideDiamond(x1, y1);
+
+        const float weightSum = (in00 ? w00 : 0.0f) + (in10 ? w10 : 0.0f) +
+                                (in01 ? w01 : 0.0f) + (in11 ? w11 : 0.0f);
+        if (weightSum <= 0.0f) {
+            out[0] = out[1] = out[2] = 0.0f;
+            return;
         }
+
+        const uint16_t *p00 = rgb.data() + (static_cast<size_t>(y0) * static_cast<size_t>(width) + static_cast<size_t>(x0)) * 3;
+        const uint16_t *p10 = rgb.data() + (static_cast<size_t>(y0) * static_cast<size_t>(width) + static_cast<size_t>(x1)) * 3;
+        const uint16_t *p01 = rgb.data() + (static_cast<size_t>(y1) * static_cast<size_t>(width) + static_cast<size_t>(x0)) * 3;
+        const uint16_t *p11 = rgb.data() + (static_cast<size_t>(y1) * static_cast<size_t>(width) + static_cast<size_t>(x1)) * 3;
+        const float scale = codeScale / weightSum;
+        const float fw00 = in00 ? w00 : 0.0f;
+        const float fw10 = in10 ? w10 : 0.0f;
+        const float fw01 = in01 ? w01 : 0.0f;
+        const float fw11 = in11 ? w11 : 0.0f;
+        out[0] = (p00[0] * fw00 + p10[0] * fw10 + p01[0] * fw01 + p11[0] * fw11) * scale;
+        out[1] = (p00[1] * fw00 + p10[1] * fw10 + p01[1] * fw01 + p11[1] * fw11) * scale;
+        out[2] = (p00[2] * fw00 + p10[2] * fw10 + p01[2] * fw01 + p11[2] * fw11) * scale;
     };
 
     scene.width = nativeWidth;
@@ -2690,6 +2697,9 @@ bool SuperCCDProcessor::process(const QString &inputPath,
     case ExportMode::RawCfa6MP:
         modeLabel = "6MP CFA";
         break;
+    case ExportMode::NativeSuperCcdDng:
+        modeLabel = "Native SuperCCD CFA DNG (CFALayout=2)";
+        break;
     case ExportMode::Linear12MPExperimental:
         modeLabel = "12MP linear experimental";
         break;
@@ -2839,6 +2849,49 @@ bool SuperCCDProcessor::process(const QString &inputPath,
         {"SR", "_sr_merged.dng", &mergedSr},
     };
 
+    const bool nativeSuperCcd = (settings.exportMode == ExportMode::NativeSuperCcdDng);
+    const auto writeCfaOutput = [&](const QString &targetPath,
+                                    const std::vector<uint16_t> &canvasBuffer,
+                                    const SuperCCDMetadata &outputMetadata,
+                                    QString &writeError) -> bool {
+        if (!nativeSuperCcd) {
+            return DngWriter::writeDng(targetPath,
+                                       canvasBuffer,
+                                       m_cfaPreviewCache.width,
+                                       m_cfaPreviewCache.height,
+                                       m_cfaPreviewCache.bitDepth,
+                                       outputMetadata,
+                                       writeError);
+        }
+
+        std::vector<uint16_t> nativeBuffer;
+        superccd::NativeSuperCcdGeometry geometry;
+        std::string packError;
+        if (!superccd::packDiamondCfaToNativeSuperCcd(canvasBuffer,
+                                                      m_cfaPreviewCache.width,
+                                                      m_cfaPreviewCache.height,
+                                                      m_cfaPreviewCache.metadata.fujiWidth,
+                                                      nativeBuffer,
+                                                      geometry,
+                                                      packError)) {
+            writeError = QString::fromStdString(packError);
+            return false;
+        }
+        logProcessing("packed native SuperCCD CFA: canvas=%dx%d fujiWidth=%d -> native=%dx%d",
+                      m_cfaPreviewCache.width,
+                      m_cfaPreviewCache.height,
+                      geometry.fujiWidth,
+                      geometry.dngWidth,
+                      geometry.dngHeight);
+        return DngWriter::writeNativeSuperCcdDng(targetPath,
+                                                 nativeBuffer,
+                                                 geometry.dngWidth,
+                                                 geometry.dngHeight,
+                                                 m_cfaPreviewCache.bitDepth,
+                                                 outputMetadata,
+                                                 writeError);
+    };
+
     // If not exporting plane images, only export merged DNG with original filename
     if (!settings.exportPlaneImages) {
         const OutputSpec &outputSpec = outputs[2]; // SR merged
@@ -2853,22 +2906,17 @@ bool SuperCCDProcessor::process(const QString &inputPath,
         outputMetadata.baselineExposure = std::log2(outputRange);
         outputMetadata.hasBaselineExposure = true;
 
-        logProcessing("starting DngWriter::writeDng (merged only): %s (%dx%d)",
+        logProcessing("starting DNG write (merged only, nativeSuperCcd=%d): %s (%dx%d)",
+                      nativeSuperCcd ? 1 : 0,
                       outputPath.toUtf8().constData(),
                       m_cfaPreviewCache.width,
                       m_cfaPreviewCache.height);
-        if (!DngWriter::writeDng(outputPath,
-                                 *outputSpec.buffer,
-                                 m_cfaPreviewCache.width,
-                                 m_cfaPreviewCache.height,
-                                 m_cfaPreviewCache.bitDepth,
-                                 outputMetadata,
-                                 error)) {
-            logProcessing("writeDng failed for merged output: %s", error.toUtf8().constData());
+        if (!writeCfaOutput(outputPath, *outputSpec.buffer, outputMetadata, error)) {
+            logProcessing("DNG write failed for merged output: %s", error.toUtf8().constData());
             return false;
         }
         wroteAny = true;
-        logProcessing("DngWriter::writeDng returned successfully for merged output");
+        logProcessing("DNG write returned successfully for merged output");
     } else {
         for (const OutputSpec &outputSpec : outputs) {
             QString planeOutputPath = outputPath;
@@ -2896,18 +2944,13 @@ bool SuperCCDProcessor::process(const QString &inputPath,
                               outputMetadata.hasBaselineExposure ? 1 : 0);
             }
 
-            logProcessing("starting DngWriter::writeDng: %s (%dx%d)",
+            logProcessing("starting DNG write (nativeSuperCcd=%d): %s (%dx%d)",
+                          nativeSuperCcd ? 1 : 0,
                           planeOutputPath.toUtf8().constData(),
                           m_cfaPreviewCache.width,
                           m_cfaPreviewCache.height);
-            if (!DngWriter::writeDng(planeOutputPath,
-                                     *outputSpec.buffer,
-                                     m_cfaPreviewCache.width,
-                                     m_cfaPreviewCache.height,
-                                     m_cfaPreviewCache.bitDepth,
-                                     outputMetadata,
-                                     error)) {
-                logProcessing("writeDng failed for %s: %s",
+            if (!writeCfaOutput(planeOutputPath, *outputSpec.buffer, outputMetadata, error)) {
+                logProcessing("DNG write failed for %s: %s",
                               outputSpec.label,
                               error.toUtf8().constData());
                 if (firstError.isEmpty()) {
@@ -2917,7 +2960,7 @@ bool SuperCCDProcessor::process(const QString &inputPath,
             }
 
             wroteAny = true;
-            logProcessing("DngWriter::writeDng returned successfully for %s", planeOutputPath.toUtf8().constData());
+            logProcessing("DNG write returned successfully for %s", planeOutputPath.toUtf8().constData());
         }
     }
 
@@ -2934,11 +2977,24 @@ superccd::SrMergeStats SuperCCDProcessor::mergeCached(const ConversionSettings &
 {
     CfaPreviewCache &cache = m_cfaPreviewCache;
     superccd::SrMergeParams params;
+    params.channelMode = settings.srChannelMode;
+    params.blendFormula = settings.srBlendFormula;
     params.start = settings.rTransitionStart;
     params.width = settings.rTransitionDelay;
     params.smoothness = settings.rTransitionSmoothness;
+    params.rMixStrength = settings.rMixStrength;
+    params.s7Mix = settings.s7Mix;
+    params.s7Gamma = settings.s7Gamma;
+    params.s7Power = settings.s7Power;
+    params.sExposureEv = settings.sExposureEv;
+    params.sRedGain = settings.sRedGain;
+    params.sBlueGain = settings.sBlueGain;
+    params.rExposureEv = settings.rExposureEv;
+    params.rRedGain = settings.rRedGain;
+    params.rBlueGain = settings.rBlueGain;
 
-    if (settings.rLumaNoiseReduction <= 0.0) {
+    if (settings.rLumaNoiseReduction <= 0.0 ||
+        params.channelMode == superccd::SrChannelMode::SOnly) {
         cache.denoisedR = std::vector<float>();
         return superccd::mergeSr(cache.sCfa, cache.projectedR, cache.channels, cache.width,
                                  cache.height, cache.calibration, params, cache.nominalWhite,
@@ -2949,9 +3005,11 @@ superccd::SrMergeStats SuperCCDProcessor::mergeCached(const ConversionSettings &
     // transition too. Reuse it while none of those settings change.
     const bool stale = cache.denoisedR.empty() ||
         cache.denoisedStrength != settings.rLumaNoiseReduction ||
+        cache.denoisedParams.channelMode != params.channelMode ||
         cache.denoisedParams.start != params.start ||
         cache.denoisedParams.width != params.width ||
-        cache.denoisedParams.smoothness != params.smoothness;
+        cache.denoisedParams.smoothness != params.smoothness ||
+        cache.denoisedParams.rMixStrength != params.rMixStrength;
     if (stale) {
         cache.denoisedR = cache.projectedR;
         superccd::denoiseProjectedR(cache.denoisedR, cache.sCfa, cache.channels,
@@ -2972,14 +3030,56 @@ namespace {
 // renderScene applies afterwards (noise reduction, outliers, rotation).
 bool sameBaseScene(const ConversionSettings &a, const ConversionSettings &b)
 {
-    return a.exportMode == b.exportMode && a.previewMethod == b.previewMethod &&
-           a.rHeadroomScale == b.rHeadroomScale && a.rTransitionStart == b.rTransitionStart &&
+    const auto previewExportMode = [](ExportMode mode) {
+        return mode == ExportMode::NativeSuperCcdDng ? ExportMode::RawCfa6MP : mode;
+    };
+    if (previewExportMode(a.exportMode) != previewExportMode(b.exportMode) ||
+        a.previewMethod != b.previewMethod ||
+        a.rHeadroomScale != b.rHeadroomScale ||
+        a.srChannelMode != b.srChannelMode ||
+        a.linearChromaSuppression != b.linearChromaSuppression ||
+        a.exportPlaneImages != b.exportPlaneImages ||
+        a.f200UseBothSets != b.f200UseBothSets ||
+        a.f200JointDemosaic != b.f200JointDemosaic ||
+        a.removeDefects != b.removeDefects) {
+        return false;
+    }
+
+    if (a.srChannelMode == superccd::SrChannelMode::SOnly) {
+        return a.sExposureEv == b.sExposureEv &&
+               a.sRedGain == b.sRedGain &&
+               a.sBlueGain == b.sBlueGain;
+    }
+    if (a.srChannelMode == superccd::SrChannelMode::ROnly) {
+        return a.rExposureEv == b.rExposureEv &&
+               a.rRedGain == b.rRedGain &&
+               a.rBlueGain == b.rBlueGain &&
+               a.rLumaNoiseReduction == b.rLumaNoiseReduction;
+    }
+    return a.srBlendFormula == b.srBlendFormula &&
+           a.rTransitionStart == b.rTransitionStart &&
            a.rTransitionDelay == b.rTransitionDelay &&
            a.rTransitionSmoothness == b.rTransitionSmoothness &&
-           a.rLumaNoiseReduction == b.rLumaNoiseReduction &&
-           a.linearChromaSuppression == b.linearChromaSuppression &&
-           a.exportPlaneImages == b.exportPlaneImages && a.f200UseBothSets == b.f200UseBothSets &&
-           a.f200JointDemosaic == b.f200JointDemosaic && a.removeDefects == b.removeDefects;
+           a.rMixStrength == b.rMixStrength &&
+           a.s7Mix == b.s7Mix &&
+           a.s7Gamma == b.s7Gamma &&
+           a.s7Power == b.s7Power &&
+           a.sExposureEv == b.sExposureEv &&
+           a.sRedGain == b.sRedGain &&
+           a.sBlueGain == b.sBlueGain &&
+           a.rExposureEv == b.rExposureEv &&
+           a.rRedGain == b.rRedGain &&
+           a.rBlueGain == b.rBlueGain &&
+           a.rLumaNoiseReduction == b.rLumaNoiseReduction;
+}
+
+bool sameFinalScene(const ConversionSettings &a, const ConversionSettings &b)
+{
+    return sameBaseScene(a, b) &&
+           a.correctPreviewOutliers == b.correctPreviewOutliers &&
+           a.lumaNoiseReduction == b.lumaNoiseReduction &&
+           a.chromaNoiseReduction == b.chromaNoiseReduction &&
+           a.previewRotation == b.previewRotation;
 }
 } // namespace
 
@@ -2989,12 +3089,28 @@ bool SuperCCDProcessor::renderScene(const QString &inputPath,
                                     QString &error)
 {
     const QFileInfo info(inputPath);
-    BaseSceneCache &cache = m_baseScene;
+    const size_t cacheSlot =
+        settings.srChannelMode == superccd::SrChannelMode::SOnly ? 1 :
+        (settings.srChannelMode == superccd::SrChannelMode::ROnly ? 2 : 0);
+    BaseSceneCache &cache = m_baseScenes[cacheSlot];
+    BaseSceneCache &finalCache = m_finalScenes[cacheSlot];
     // The F200EXR develop has no method choice: changing it must not develop again.
     ConversionSettings key = settings;
     if (isF200ExrRaw(inputPath)) {
         key.previewMethod = PreviewMethod::AmazeDebayer;
     }
+
+    // Fast path: reuse the already-denoised, rotated, finalized scene when nothing
+    // affecting this channel changed (e.g. switching between S / R / Merged or
+    // tweaking transition sliders in dual-channel mode).
+    if (finalCache.scene && finalCache.path == inputPath &&
+        finalCache.modified == info.lastModified() && finalCache.size == info.size() &&
+        finalCache.defectMapRevision == m_defectMapRevision &&
+        sameFinalScene(finalCache.settings, key)) {
+        sceneOut = finalCache.scene;
+        return true;
+    }
+
     const bool cached = cache.scene && cache.path == inputPath &&
                         cache.modified == info.lastModified() && cache.size == info.size() &&
                         cache.defectMapRevision == m_defectMapRevision &&
@@ -3038,6 +3154,12 @@ bool SuperCCDProcessor::renderScene(const QString &inputPath,
                       noise.measuredToModel[0], noise.measuredToModel[1], noise.measuredToModel[2],
                       noise.milliseconds, cached ? " (develop reused)" : "");
     }
+    finalCache.path = inputPath;
+    finalCache.modified = info.lastModified();
+    finalCache.size = info.size();
+    finalCache.settings = key;
+    finalCache.defectMapRevision = m_defectMapRevision;
+    finalCache.scene = scene;
     sceneOut = std::move(scene);
     return true;
 }
@@ -3070,15 +3192,33 @@ bool SuperCCDProcessor::renderBaseScene(const QString &inputPath,
     // Noise model measured on S3 Pro and S5 Pro frames, in ADU, then normalized.
     // R values are in S units, which multiplies their noise by the gain, and the
     // projection onto S sites averages it down by about a quarter.
+    superccd::SrMergeParams mergeParams;
+    mergeParams.channelMode = settings.srChannelMode;
+    mergeParams.blendFormula = settings.srBlendFormula;
+    mergeParams.start = settings.rTransitionStart;
+    mergeParams.width = settings.rTransitionDelay;
+    mergeParams.smoothness = settings.rTransitionSmoothness;
+    mergeParams.rMixStrength = settings.rMixStrength;
+    mergeParams.s7Mix = settings.s7Mix;
+    mergeParams.s7Gamma = settings.s7Gamma;
+    mergeParams.s7Power = settings.s7Power;
+    mergeParams.sExposureEv = settings.sExposureEv;
+    mergeParams.sRedGain = settings.sRedGain;
+    mergeParams.sBlueGain = settings.sBlueGain;
+    mergeParams.rExposureEv = settings.rExposureEv;
+    mergeParams.rRedGain = settings.rRedGain;
+    mergeParams.rBlueGain = settings.rBlueGain;
+
     const double white = cache.nominalWhite;
     const double isoScale = scene->iso / 100.0;
-    const double gain = cache.calibration.gain[1];
+    const double gain = cache.calibration.gain[1] * superccd::srEffectiveRScale(1, mergeParams);
     scene->noise.sRead = static_cast<float>(9.0 * std::pow(isoScale, 0.55) / white);
     scene->noise.sShot = static_cast<float>(0.9 * isoScale / white);
     scene->noise.rRead = static_cast<float>(0.75 * gain * 7.0 * std::pow(isoScale, 0.7) / white);
     scene->noise.rShot = static_cast<float>(0.56 * gain * 2.0 * isoScale / white);
-    scene->noise.rStart = static_cast<float>(
-        settings.rTransitionStart * cache.calibration.sClip[1] / white);
+    scene->noise.rStart = settings.srChannelMode == superccd::SrChannelMode::ROnly
+        ? 0.0f
+        : static_cast<float>(settings.rTransitionStart * cache.calibration.sClip[1] / white);
 
     if (settings.previewMethod == PreviewMethod::AmazeDebayer) {
         // AMaZE runs inside LibRaw on 16-bit data, scaled the same way as a DNG.
@@ -3130,10 +3270,21 @@ bool SuperCCDProcessor::renderBaseScene(const QString &inputPath,
 
     // Levels where each camera channel stops recording, for the highlight
     // reconstruction in the renderer.
+    const double rWeightAtClip = superccd::srBlendWeight(1.0, mergeParams);
     for (size_t color = 0; color < 3; ++color) {
-        scene->channelCeiling[color] = static_cast<float>(
-            (cache.calibration.rClip[color] * cache.calibration.gain[color] +
-             cache.calibration.intercept[color]) / white);
+        const double sScale = superccd::srEffectiveSScale(static_cast<int>(color), mergeParams);
+        const double sCeil = (cache.calibration.sClip[color] * sScale) / white;
+        const double rScale = superccd::srEffectiveRScale(static_cast<int>(color), mergeParams);
+        const double rCeil = (cache.calibration.rClip[color] * cache.calibration.gain[color] +
+                              cache.calibration.intercept[color]) *
+                             rScale / white;
+        if (settings.srChannelMode == superccd::SrChannelMode::SOnly) {
+            scene->channelCeiling[color] = static_cast<float>(sCeil);
+        } else if (settings.srChannelMode == superccd::SrChannelMode::ROnly) {
+            scene->channelCeiling[color] = static_cast<float>(rCeil);
+        } else {
+            scene->channelCeiling[color] = static_cast<float>(sCeil + (rCeil - sCeil) * rWeightAtClip);
+        }
         scene->recordedCeiling[color] = scene->channelCeiling[color];
     }
 
@@ -3301,15 +3452,16 @@ bool SuperCCDProcessor::markSensorDefect(const QString &inputPath,
         message = QStringLiteral("Dead pixels can only be marked on FinePix F200EXR files.");
         return false;
     }
-    if (!m_baseScene.scene || m_baseScene.path != inputPath || !ensureF200Capture(inputPath, message)) {
+    const BaseSceneCache &baseScene = m_baseScenes[0];
+    if (!baseScene.scene || baseScene.path != inputPath || !ensureF200Capture(inputPath, message)) {
         if (message.isEmpty()) {
             message = QStringLiteral("Render the preview first.");
         }
         return false;
     }
     // Back to the develop's own grid (before rotation).
-    const int width = m_baseScene.scene->width;
-    const int height = m_baseScene.scene->height;
+    const int width = baseScene.scene->width;
+    const int height = baseScene.scene->height;
     const int turns = ((settings.previewRotation / 90) % 4 + 4) % 4;
     double u = x;
     double v = y;
@@ -3447,6 +3599,7 @@ SuperCCDProcessor::ControlRelevance SuperCCDProcessor::controlRelevance(const QS
     relevance.rNoiseReduction = false;
     relevance.previewMethod = false;
     relevance.planeExport = false;
+    relevance.nativeSuperCcdExport = false;
     relevance.sensorDefects = true;
     relevance.highlightReconstruction = false;
     QString error;
@@ -3701,6 +3854,17 @@ bool SuperCCDProcessor::readSelectedShotCfa(const QString &inputPath,
                   raw.imgdata.sizes.width,
                   raw.imgdata.sizes.height,
                   raw.imgdata.color.maximum);
+
+    const int detectedFujiWidth =
+        raw.get_internal_data_pointer()->internal_output_params.fuji_width;
+    if (raw.imgdata.idata.raw_count < 2 || detectedFujiWidth <= 0) {
+        const QString cameraName = QString::fromUtf8(raw.imgdata.idata.model).trimmed();
+        error = QStringLiteral(
+                    "Unsupported RAF format (%1): only dual-shot Fujifilm Super CCD SR "
+                    "files (FinePix S3 Pro / S5 Pro) are supported.")
+                    .arg(cameraName.isEmpty() ? QStringLiteral("unknown camera") : cameraName);
+        return false;
+    }
 
     metadata.make = QString::fromUtf8(raw.imgdata.idata.make);
     metadata.model = QString::fromUtf8(raw.imgdata.idata.model);

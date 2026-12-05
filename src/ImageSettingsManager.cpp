@@ -13,7 +13,11 @@ ImageSettingsManager::ImageSettingsManager()
 
 void ImageSettingsManager::setOutputFolder(const QString &folder)
 {
-    m_outputFolder = folder;
+    if (m_outputFolder != folder) {
+        m_outputFolder = folder;
+        m_cachedRoot = QJsonObject();
+        m_cacheLoaded = false;
+    }
 }
 
 QString ImageSettingsManager::outputFolder() const
@@ -31,6 +35,9 @@ QString ImageSettingsManager::settingsFilePath() const
 
 QJsonObject ImageSettingsManager::loadSettingsFile() const
 {
+    if (m_cacheLoaded) {
+        return m_cachedRoot;
+    }
     const QString path = settingsFilePath();
     if (path.isEmpty()) {
         return QJsonObject();
@@ -38,7 +45,9 @@ QJsonObject ImageSettingsManager::loadSettingsFile() const
 
     QFile file(path);
     if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
-        return QJsonObject();
+        m_cachedRoot = QJsonObject();
+        m_cacheLoaded = true;
+        return m_cachedRoot;
     }
 
     const QByteArray data = file.readAll();
@@ -47,10 +56,14 @@ QJsonObject ImageSettingsManager::loadSettingsFile() const
     QJsonParseError parseError{};
     const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
     if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-        return QJsonObject();
+        m_cachedRoot = QJsonObject();
+        m_cacheLoaded = true;
+        return m_cachedRoot;
     }
 
-    return doc.object();
+    m_cachedRoot = doc.object();
+    m_cacheLoaded = true;
+    return m_cachedRoot;
 }
 
 bool ImageSettingsManager::saveSettingsFile(const QJsonObject &root) const
@@ -72,7 +85,12 @@ bool ImageSettingsManager::saveSettingsFile(const QJsonObject &root) const
 
     const QJsonDocument doc(root);
     file.write(doc.toJson(QJsonDocument::Indented));
-    return file.commit();
+    if (!file.commit()) {
+        return false;
+    }
+    m_cachedRoot = root;
+    m_cacheLoaded = true;
+    return true;
 }
 
 QJsonObject ImageSettingsManager::loadImageSettings(const QString &imageFilename) const
@@ -136,4 +154,6 @@ void ImageSettingsManager::clearAllSettings()
     if (!path.isEmpty()) {
         QFile::remove(path);
     }
+    m_cachedRoot = QJsonObject();
+    m_cacheLoaded = true;
 }

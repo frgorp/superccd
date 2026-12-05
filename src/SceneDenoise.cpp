@@ -60,21 +60,11 @@ struct Plane {
 };
 
 struct DctTables {
-    float forward[kBlock][kBlock];   // forward[k][n]
     float window[kBlock];            // Kaiser window (beta 2) for the aggregation
+    alignas(32) float window2d[kCoefficients];
 
     DctTables()
     {
-        constexpr double kPi = 3.14159265358979323846;
-        for (int k = 0; k < kBlock; ++k) {
-            for (int n = 0; n < kBlock; ++n) {
-                double value = std::cos(kPi * (2 * n + 1) * k / (2.0 * kBlock)) * std::sqrt(2.0 / kBlock);
-                if (k == 0) {
-                    value /= std::sqrt(2.0);
-                }
-                forward[k][n] = static_cast<float>(value);
-            }
-        }
         const auto besselI0 = [](double x) {
             double sum = 1.0;
             double term = 1.0;
@@ -89,6 +79,11 @@ struct DctTables {
             const double t = 2.0 * n / (kBlock - 1) - 1.0;
             window[n] = static_cast<float>(besselI0(kBeta * std::sqrt(1.0 - t * t)) / besselI0(kBeta));
         }
+        for (int r = 0; r < kBlock; ++r) {
+            for (int c = 0; c < kBlock; ++c) {
+                window2d[r * kBlock + c] = window[r] * window[c];
+            }
+        }
     }
 };
 
@@ -98,62 +93,115 @@ const DctTables &tables()
     return instance;
 }
 
+// Orthonormal 8-point DCT-II constants:
+// invSqrt8 = 1/sqrt(8), hCm = 0.5 * cos(m * pi / 16).
+constexpr float kInvSqrt8 = 0.3535533905932737622f;
+constexpr float kHC1 = 0.4903926402016152246f;
+constexpr float kHC2 = 0.4619397662556433781f;
+constexpr float kHC3 = 0.4157348061512726185f;
+constexpr float kHC5 = 0.2777851165098011124f;
+constexpr float kHC6 = 0.1913417161825448859f;
+constexpr float kHC7 = 0.0975451610080641339f;
+
 // The 2-D DCT as two passes of a 1-D transform over whole rows (8 values at
-// once, which the compiler vectorizes), with a transpose in between. Each pass
-// uses the even/odd symmetry of the DCT basis, which halves the multiplications.
-// The coefficients come out transposed (row index = horizontal frequency);
-// everything here reads them in that same layout.
-inline void transformColumns(const float *in, float *out)
+// once, which the compiler vectorizes into SSE/AVX), with a transpose in between.
+// Exact orthonormal DCT-II butterfly using compile-time constants (zero table loads).
+inline void transformColumns(const float * __restrict__ in, float * __restrict__ out)
 {
-    const DctTables &t = tables();
-    float sum[4][kBlock];
-    float difference[4][kBlock];
-    for (int n = 0; n < 4; ++n) {
-        for (int c = 0; c < kBlock; ++c) {
-            sum[n][c] = in[n * kBlock + c] + in[(kBlock - 1 - n) * kBlock + c];
-            difference[n][c] = in[n * kBlock + c] - in[(kBlock - 1 - n) * kBlock + c];
-        }
+    const float *r0 = in + 0 * kBlock;
+    const float *r1 = in + 1 * kBlock;
+    const float *r2 = in + 2 * kBlock;
+    const float *r3 = in + 3 * kBlock;
+    const float *r4 = in + 4 * kBlock;
+    const float *r5 = in + 5 * kBlock;
+    const float *r6 = in + 6 * kBlock;
+    const float *r7 = in + 7 * kBlock;
+
+    float *o0 = out + 0 * kBlock;
+    float *o1 = out + 1 * kBlock;
+    float *o2 = out + 2 * kBlock;
+    float *o3 = out + 3 * kBlock;
+    float *o4 = out + 4 * kBlock;
+    float *o5 = out + 5 * kBlock;
+    float *o6 = out + 6 * kBlock;
+    float *o7 = out + 7 * kBlock;
+
+    // Split even and odd passes so all intermediates stay in SSE2 XMM registers.
+    for (int c = 0; c < kBlock; ++c) {
+        const float s0 = r0[c] + r7[c];
+        const float s1 = r1[c] + r6[c];
+        const float s2 = r2[c] + r5[c];
+        const float s3 = r3[c] + r4[c];
+        const float t0 = s0 + s3;
+        const float t1 = s1 + s2;
+        const float t2 = s1 - s2;
+        const float t3 = s0 - s3;
+        o0[c] = kInvSqrt8 * (t0 + t1);
+        o4[c] = kInvSqrt8 * (t0 - t1);
+        o2[c] = kHC2 * t3 + kHC6 * t2;
+        o6[c] = kHC6 * t3 - kHC2 * t2;
     }
-    for (int m = 0; m < 4; ++m) {
-        float *even = out + 2 * m * kBlock;
-        float *odd = out + (2 * m + 1) * kBlock;
-        for (int c = 0; c < kBlock; ++c) {
-            even[c] = 0.0f;
-            odd[c] = 0.0f;
-        }
-        for (int n = 0; n < 4; ++n) {
-            const float e = t.forward[2 * m][n];
-            const float o = t.forward[2 * m + 1][n];
-            for (int c = 0; c < kBlock; ++c) {
-                even[c] += e * sum[n][c];
-                odd[c] += o * difference[n][c];
-            }
-        }
+    for (int c = 0; c < kBlock; ++c) {
+        const float d0 = r0[c] - r7[c];
+        const float d1 = r1[c] - r6[c];
+        const float d2 = r2[c] - r5[c];
+        const float d3 = r3[c] - r4[c];
+        o1[c] = kHC1 * d0 + kHC3 * d1 + kHC5 * d2 + kHC7 * d3;
+        o3[c] = kHC3 * d0 - kHC7 * d1 - kHC1 * d2 - kHC5 * d3;
+        o5[c] = kHC5 * d0 - kHC1 * d1 + kHC7 * d2 + kHC3 * d3;
+        o7[c] = kHC7 * d0 - kHC5 * d1 + kHC3 * d2 - kHC1 * d3;
     }
 }
 
-inline void inverseColumns(const float *in, float *out)
+inline void inverseColumns(const float * __restrict__ in, float * __restrict__ out)
 {
-    const DctTables &t = tables();
-    for (int n = 0; n < 4; ++n) {
-        float even[kBlock] = {};
-        float odd[kBlock] = {};
-        for (int m = 0; m < 4; ++m) {
-            const float e = t.forward[2 * m][n];
-            const float o = t.forward[2 * m + 1][n];
-            for (int c = 0; c < kBlock; ++c) {
-                even[c] += e * in[2 * m * kBlock + c];
-                odd[c] += o * in[(2 * m + 1) * kBlock + c];
-            }
-        }
-        for (int c = 0; c < kBlock; ++c) {
-            out[n * kBlock + c] = even[c] + odd[c];
-            out[(kBlock - 1 - n) * kBlock + c] = even[c] - odd[c];
-        }
+    const float *r0 = in + 0 * kBlock;
+    const float *r1 = in + 1 * kBlock;
+    const float *r2 = in + 2 * kBlock;
+    const float *r3 = in + 3 * kBlock;
+    const float *r4 = in + 4 * kBlock;
+    const float *r5 = in + 5 * kBlock;
+    const float *r6 = in + 6 * kBlock;
+    const float *r7 = in + 7 * kBlock;
+
+    float *o0 = out + 0 * kBlock;
+    float *o1 = out + 1 * kBlock;
+    float *o2 = out + 2 * kBlock;
+    float *o3 = out + 3 * kBlock;
+    float *o4 = out + 4 * kBlock;
+    float *o5 = out + 5 * kBlock;
+    float *o6 = out + 6 * kBlock;
+    float *o7 = out + 7 * kBlock;
+
+    for (int c = 0; c < kBlock; ++c) {
+        const float y0 = r0[c], y1 = r1[c], y2 = r2[c], y3 = r3[c];
+        const float y4 = r4[c], y5 = r5[c], y6 = r6[c], y7 = r7[c];
+
+        const float e0 = kInvSqrt8 * (y0 + y4);
+        const float e1 = kInvSqrt8 * (y0 - y4);
+        const float e2 = kHC2 * y2 + kHC6 * y6;
+        const float e3 = kHC6 * y2 - kHC2 * y6;
+
+        const float s0 = e0 + e2, s3 = e0 - e2;
+        const float s1 = e1 + e3, s2 = e1 - e3;
+
+        const float d0 = kHC1 * y1 + kHC3 * y3 + kHC5 * y5 + kHC7 * y7;
+        const float d1 = kHC3 * y1 - kHC7 * y3 - kHC1 * y5 - kHC5 * y7;
+        const float d2 = kHC5 * y1 - kHC1 * y3 + kHC7 * y5 + kHC3 * y7;
+        const float d3 = kHC7 * y1 - kHC5 * y3 + kHC3 * y5 - kHC1 * y7;
+
+        o0[c] = s0 + d0;
+        o7[c] = s0 - d0;
+        o1[c] = s1 + d1;
+        o6[c] = s1 - d1;
+        o2[c] = s2 + d2;
+        o5[c] = s2 - d2;
+        o3[c] = s3 + d3;
+        o4[c] = s3 - d3;
     }
 }
 
-inline void transpose(const float *in, float *out)
+inline void transpose(const float * __restrict__ in, float * __restrict__ out)
 {
     for (int r = 0; r < kBlock; ++r) {
         for (int c = 0; c < kBlock; ++c) {
@@ -163,20 +211,20 @@ inline void transpose(const float *in, float *out)
 }
 
 // out = (D * in * D^T)^T
-inline void forwardDct(const float *in, float *out)
+inline void forwardDct(const float * __restrict__ in, float * __restrict__ out)
 {
-    float a[kCoefficients];
-    float b[kCoefficients];
+    alignas(32) float a[kCoefficients];
+    alignas(32) float b[kCoefficients];
     transformColumns(in, a);
     transpose(a, b);
     transformColumns(b, out);
 }
 
 // Inverse of forwardDct.
-inline void inverseDct(const float *in, float *out)
+inline void inverseDct(const float * __restrict__ in, float * __restrict__ out)
 {
-    float a[kCoefficients];
-    float b[kCoefficients];
+    alignas(32) float a[kCoefficients];
+    alignas(32) float b[kCoefficients];
     inverseColumns(in, a);
     transpose(a, b);
     inverseColumns(b, out);
@@ -246,7 +294,7 @@ std::array<float, kCoefficients> measureNoise(const Plane &plane,
     if (blocksX < 1 || blocksY < 1) {
         return profile;
     }
-    constexpr double kMaxBlocks = 60000.0;
+    constexpr double kMaxBlocks = 12000.0;
     const int stride = std::max(1, static_cast<int>(std::ceil(
         std::sqrt(static_cast<double>(blocksX) * blocksY / kMaxBlocks))));
     const int usedX = (blocksX + stride - 1) / stride;
@@ -375,6 +423,13 @@ void dctPass(const Plane &input,
     const unsigned workers = parallel::availableWorkers();
     std::vector<Band> bands(workers);
     const DctTables &t = tables();
+    alignas(32) float hardProfile[kCoefficients];
+    alignas(32) float profileSq[kCoefficients];
+    for (int k = 0; k < kCoefficients; ++k) {
+        const float p = profile[static_cast<size_t>(k)];
+        hardProfile[k] = kHardThreshold * p;
+        profileSq[k] = p * p;
+    }
 
     parallel::forRanges(0, rows.size(), 4, [&](size_t begin, size_t end, unsigned worker) {
         Band &band = bands[worker];
@@ -387,11 +442,11 @@ void dctPass(const Plane &input,
         band.rows = bottom - band.firstRow;
         band.sum.assign(static_cast<size_t>(band.rows) * static_cast<size_t>(width), 0.0f);
         band.weight.assign(band.sum.size(), 0.0f);
-        float block[kCoefficients];
-        float coefficients[kCoefficients];
-        float pilotBlock[kCoefficients];
-        float pilotCoefficients[kCoefficients];
-        float restored[kCoefficients];
+        alignas(32) float block[kCoefficients];
+        alignas(32) float coefficients[kCoefficients];
+        alignas(32) float pilotBlock[kCoefficients];
+        alignas(32) float pilotCoefficients[kCoefficients];
+        alignas(32) float restored[kCoefficients];
         for (size_t j = begin; j < end; ++j) {
             for (const auto &[x, y] : rows[j].origins) {
                 loadBlock(input, x, y, block);
@@ -401,7 +456,7 @@ void dctPass(const Plane &input,
                 if (pilot == nullptr) {
                     int kept = 1;
                     for (int k = 1; k < kCoefficients; ++k) {
-                        const float limit = kHardThreshold * sd * profile[static_cast<size_t>(k)];
+                        const float limit = sd * hardProfile[k];
                         if (std::fabs(coefficients[k]) > limit) {
                             ++kept;
                         } else {
@@ -412,26 +467,29 @@ void dctPass(const Plane &input,
                 } else {
                     loadBlock(*pilot, x, y, pilotBlock);
                     forwardDct(pilotBlock, pilotCoefficients);
+                    const float sd2 = sd * sd;
                     float gainSquares = 1.0f;
                     for (int k = 1; k < kCoefficients; ++k) {
-                        const float noise = sd * profile[static_cast<size_t>(k)];
+                        const float noise2 = sd2 * profileSq[k];
                         const float p2 = pilotCoefficients[k] * pilotCoefficients[k];
-                        const float gain = p2 / (p2 + noise * noise + 1.0e-30f);
+                        const float gain = p2 / (p2 + noise2 + 1.0e-30f);
                         coefficients[k] *= gain;
                         gainSquares += gain * gain;
                     }
                     blockWeight = 1.0f / gainSquares;
                 }
                 inverseDct(coefficients, restored);
+                const float *w2d = t.window2d;
                 for (int r = 0; r < kBlock; ++r) {
                     const size_t offset = static_cast<size_t>(y - band.firstRow + r) * static_cast<size_t>(width) +
                                           static_cast<size_t>(x);
-                    float *sum = band.sum.data() + offset;
-                    float *weight = band.weight.data() + offset;
-                    const float rowWeight = blockWeight * t.window[r];
+                    float * __restrict__ sum = band.sum.data() + offset;
+                    float * __restrict__ weight = band.weight.data() + offset;
+                    const float * __restrict__ src = restored + r * kBlock;
+                    const float * __restrict__ wRow = w2d + r * kBlock;
                     for (int c = 0; c < kBlock; ++c) {
-                        const float w = rowWeight * t.window[c];
-                        sum[c] += w * restored[r * kBlock + c];
+                        const float w = blockWeight * wRow[c];
+                        sum[c] += w * src[c];
                         weight[c] += w;
                     }
                 }
@@ -439,23 +497,31 @@ void dctPass(const Plane &input,
         }
     });
 
-    parallel::forRows(height, 16, [&](int y, unsigned) {
-        float *out = output.row(y);
-        std::vector<float> weight(static_cast<size_t>(width), 0.0f);
-        for (const Band &band : bands) {
-            if (band.rows == 0 || y < band.firstRow || y >= band.firstRow + band.rows) {
-                continue;
+    parallel::forRanges(0, static_cast<size_t>(height), 16, [&](size_t begin, size_t end, unsigned) {
+        std::vector<float> weight(static_cast<size_t>(width));
+        for (size_t yIdx = begin; yIdx < end; ++yIdx) {
+            const int y = static_cast<int>(yIdx);
+            float * __restrict__ out = output.row(y);
+            std::fill(weight.begin(), weight.end(), 0.0f);
+            for (const Band &band : bands) {
+                if (band.rows == 0 || y < band.firstRow || y >= band.firstRow + band.rows) {
+                    continue;
+                }
+                const size_t offset = static_cast<size_t>(y - band.firstRow) * static_cast<size_t>(width);
+                const float * __restrict__ bSum = band.sum.data() + offset;
+                const float * __restrict__ bWeight = band.weight.data() + offset;
+                float * __restrict__ wDst = weight.data();
+                for (int x = 0; x < width; ++x) {
+                    out[x] += bSum[x];
+                    wDst[x] += bWeight[x];
+                }
             }
-            const size_t offset = static_cast<size_t>(y - band.firstRow) * static_cast<size_t>(width);
+            const float * __restrict__ in = input.row(y);
+            const float * __restrict__ wSrc = weight.data();
             for (int x = 0; x < width; ++x) {
-                out[x] += band.sum[offset + static_cast<size_t>(x)];
-                weight[static_cast<size_t>(x)] += band.weight[offset + static_cast<size_t>(x)];
+                const float w = wSrc[x];
+                out[x] = w > 0.0f ? out[x] / w : in[x];
             }
-        }
-        const float *in = input.row(y);
-        for (int x = 0; x < width; ++x) {
-            const float w = weight[static_cast<size_t>(x)];
-            out[x] = w > 0.0f ? out[x] / w : in[x];
         }
     });
 }
@@ -469,12 +535,19 @@ Plane downsample(const Plane &input)
     const auto clampY = [&](int y) { return std::clamp(y, 0, input.height - 1); };
     Plane horizontal(width, input.height);
     parallel::forRows(input.height, 32, [&](int y, unsigned) {
-        const float *in = input.row(y);
-        float *out = horizontal.row(y);
-        for (int x = 0; x < width; ++x) {
+        const float * __restrict__ in = input.row(y);
+        float * __restrict__ out = horizontal.row(y);
+        if (width > 0) {
+            out[0] = (in[0] + 3.0f * in[0] + 3.0f * in[clampX(1)] + in[clampX(2)]) * 0.125f;
+        }
+        const int safeEnd = std::max(1, (input.width - 2) / 2);
+        for (int x = 1; x < safeEnd; ++x) {
             const int c = 2 * x;
-            out[x] = (in[clampX(c - 1)] + 3.0f * in[clampX(c)] + 3.0f * in[clampX(c + 1)] + in[clampX(c + 2)]) *
-                     0.125f;
+            out[x] = (in[c - 1] + 3.0f * (in[c] + in[c + 1]) + in[c + 2]) * 0.125f;
+        }
+        for (int x = safeEnd; x < width; ++x) {
+            const int c = 2 * x;
+            out[x] = (in[clampX(c - 1)] + 3.0f * (in[clampX(c)] + in[clampX(c + 1)]) + in[clampX(c + 2)]) * 0.125f;
         }
     });
     Plane output(width, height);
@@ -584,41 +657,76 @@ Plane denoisePyramid(const Plane &input,
     return result;
 }
 
-// Separable box blur of one channel of interleaved RGB.
-Plane smoothChannel(const SceneImage &scene, int channel, int radius)
+// Separable 5x5 (radius=2) box blur of all 3 RGB channels in one read of scene.rgb.
+void smoothRgbChannels(const SceneImage &scene, Plane outPlanes[3])
 {
     const int width = scene.width;
     const int height = scene.height;
-    Plane horizontal(width, height);
+    constexpr int kRadius = 2;
+    constexpr float kScale = 0.2f;
+    Plane horiz[3] = {Plane(width, height), Plane(width, height), Plane(width, height)};
+
     parallel::forRows(height, 32, [&](int y, unsigned) {
-        const float *in = scene.rgb.data() + static_cast<size_t>(y) * static_cast<size_t>(width) * 3 + channel;
-        float *out = horizontal.row(y);
-        for (int x = 0; x < width; ++x) {
-            float sum = 0.0f;
-            for (int d = -radius; d <= radius; ++d) {
-                sum += in[static_cast<size_t>(std::clamp(x + d, 0, width - 1)) * 3];
+        const float * __restrict__ in =
+            scene.rgb.data() + static_cast<size_t>(y) * static_cast<size_t>(width) * 3;
+        float * __restrict__ h0 = horiz[0].row(y);
+        float * __restrict__ h1 = horiz[1].row(y);
+        float * __restrict__ h2 = horiz[2].row(y);
+        const int leftEnd = std::min(kRadius, width);
+        for (int x = 0; x < leftEnd; ++x) {
+            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f;
+            for (int d = -kRadius; d <= kRadius; ++d) {
+                const size_t idx = static_cast<size_t>(std::clamp(x + d, 0, width - 1)) * 3;
+                s0 += in[idx + 0];
+                s1 += in[idx + 1];
+                s2 += in[idx + 2];
             }
-            out[x] = sum / static_cast<float>(2 * radius + 1);
+            h0[x] = s0 * kScale;
+            h1[x] = s1 * kScale;
+            h2[x] = s2 * kScale;
+        }
+        const int innerEnd = width - kRadius;
+        for (int x = kRadius; x < innerEnd; ++x) {
+            const float *p = in + static_cast<size_t>(x - 2) * 3;
+            h0[x] = (p[0] + p[3] + p[6] + p[9] + p[12]) * kScale;
+            h1[x] = (p[1] + p[4] + p[7] + p[10] + p[13]) * kScale;
+            h2[x] = (p[2] + p[5] + p[8] + p[11] + p[14]) * kScale;
+        }
+        for (int x = std::max(leftEnd, innerEnd); x < width; ++x) {
+            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f;
+            for (int d = -kRadius; d <= kRadius; ++d) {
+                const size_t idx = static_cast<size_t>(std::clamp(x + d, 0, width - 1)) * 3;
+                s0 += in[idx + 0];
+                s1 += in[idx + 1];
+                s2 += in[idx + 2];
+            }
+            h0[x] = s0 * kScale;
+            h1[x] = s1 * kScale;
+            h2[x] = s2 * kScale;
         }
     });
-    Plane output(width, height);
+
+    for (int c = 0; c < 3; ++c) {
+        outPlanes[c] = Plane(width, height);
+    }
     parallel::forRows(height, 32, [&](int y, unsigned) {
-        float *out = output.row(y);
-        for (int x = 0; x < width; ++x) {
-            out[x] = 0.0f;
-        }
-        for (int d = -radius; d <= radius; ++d) {
-            const float *in = horizontal.row(std::clamp(y + d, 0, height - 1));
+        const int y0 = std::clamp(y - 2, 0, height - 1);
+        const int y1 = std::clamp(y - 1, 0, height - 1);
+        const int y2 = y;
+        const int y3 = std::clamp(y + 1, 0, height - 1);
+        const int y4 = std::clamp(y + 2, 0, height - 1);
+        for (int c = 0; c < 3; ++c) {
+            const float * __restrict__ r0 = horiz[c].row(y0);
+            const float * __restrict__ r1 = horiz[c].row(y1);
+            const float * __restrict__ r2 = horiz[c].row(y2);
+            const float * __restrict__ r3 = horiz[c].row(y3);
+            const float * __restrict__ r4 = horiz[c].row(y4);
+            float * __restrict__ out = outPlanes[c].row(y);
             for (int x = 0; x < width; ++x) {
-                out[x] += in[x];
+                out[x] = (r0[x] + r1[x] + r2[x] + r3[x] + r4[x]) * kScale;
             }
         }
-        const float scale = 1.0f / static_cast<float>(2 * radius + 1);
-        for (int x = 0; x < width; ++x) {
-            out[x] *= scale;
-        }
     });
-    return output;
 }
 
 } // namespace
@@ -644,22 +752,39 @@ void reduceSceneNoise(SceneImage &scene, double luminance, double chroma, NoiseR
     Plane variance[3];
     Plane recorded(width, height, 1.0f);
     float blackVariance[3] = {};
+    smoothRgbChannels(scene, variance);
+    const float scales[3] = {
+        (mul[0] / mul[1]) * (mul[0] / mul[1]),
+        1.0f,
+        (mul[2] / mul[1]) * (mul[2] / mul[1])};
+    const float ceilings[3] = {
+        kRecordedShare * scene.recordedCeiling[0],
+        kRecordedShare * scene.recordedCeiling[1],
+        kRecordedShare * scene.recordedCeiling[2]};
+    const float blackSigma = scene.noise.sigma(0.0f);
     for (int c = 0; c < 3; ++c) {
-        variance[c] = smoothChannel(scene, c, 2);
-        const float scale = (mul[c] / mul[1]) * (mul[c] / mul[1]);
-        blackVariance[c] = scene.noise.sigma(0.0f) * scene.noise.sigma(0.0f) * scale;
-        Plane &plane = variance[c];
-        const float ceiling = kRecordedShare * scene.recordedCeiling[static_cast<size_t>(c)];
-        parallel::forRanges(0, pixelCount, 1 << 16, [&](size_t begin, size_t end, unsigned) {
-            for (size_t i = begin; i < end; ++i) {
-                if (plane.data[i] >= ceiling) {
-                    recorded.data[i] = 0.0f;
-                }
-                const float sd = scene.noise.sigma(plane.data[i]);
-                plane.data[i] = sd * sd * scale;
-            }
-        });
+        blackVariance[c] = blackSigma * blackSigma * scales[c];
     }
+    parallel::forRanges(0, pixelCount, 1 << 16, [&](size_t begin, size_t end, unsigned) {
+        float * __restrict__ v0 = variance[0].data.data();
+        float * __restrict__ v1 = variance[1].data.data();
+        float * __restrict__ v2 = variance[2].data.data();
+        float * __restrict__ rec = recorded.data.data();
+        for (size_t i = begin; i < end; ++i) {
+            const float p0 = v0[i];
+            const float p1 = v1[i];
+            const float p2 = v2[i];
+            if (p0 >= ceilings[0] || p1 >= ceilings[1] || p2 >= ceilings[2]) {
+                rec[i] = 0.0f;
+            }
+            const float sd0 = scene.noise.sigma(p0);
+            const float sd1 = scene.noise.sigma(p1);
+            const float sd2 = scene.noise.sigma(p2);
+            v0[i] = sd0 * sd0 * scales[0];
+            v1[i] = sd1 * sd1 * scales[1];
+            v2[i] = sd2 * sd2 * scales[2];
+        }
+    });
 
     // Y = (r + 2g + b) / 4, C1 = r - g, C2 = b - g, on white-balanced values
     // (green as is). The inverse is exact, so untouched channels come back as

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace superccd {
 namespace {
@@ -76,6 +77,8 @@ std::array<double, 3> transformVector(const Matrix3 &m, const std::array<double,
 struct LinearToOklab {
     std::array<float, 9> toLms{};
     std::array<float, 9> fromLms{};
+    std::array<float, 9> lmsFromRec709{};
+    std::array<float, 9> rec709FromLms{};
     std::array<float, 9> toLab{};
     std::array<float, 9> fromLab{};
     std::array<float, 9> rec709FromRec2020{};
@@ -89,9 +92,13 @@ struct LinearToOklab {
         const Matrix3 lmsFromLab = inverse(labFromLms);
         const Matrix3 toRec709 = multiply(inverse(kXyzFromRec709), kXyzFromRec2020);
         const Matrix3 fromRec709 = inverse(toRec709);
+        const Matrix3 lmsFrom709 = multiply(lmsFromWork, fromRec709);
+        const Matrix3 to709FromLms = multiply(toRec709, workFromLms);
         for (size_t i = 0; i < 9; ++i) {
             toLms[i] = static_cast<float>(lmsFromWork[i]);
             fromLms[i] = static_cast<float>(workFromLms[i]);
+            lmsFromRec709[i] = static_cast<float>(lmsFrom709[i]);
+            rec709FromLms[i] = static_cast<float>(to709FromLms[i]);
             toLab[i] = static_cast<float>(labFromLms[i]);
             fromLab[i] = static_cast<float>(lmsFromLab[i]);
             rec709FromRec2020[i] = static_cast<float>(toRec709[i]);
@@ -363,9 +370,45 @@ const SrgbTable &srgbTable()
     return instance;
 }
 
+// Fast IEEE-754 float log2 for positive finite x (max abs error < 2e-6).
+inline float fastLog2(float x)
+{
+    uint32_t bits = 0;
+    std::memcpy(&bits, &x, sizeof(bits));
+    int exp = static_cast<int>((bits >> 23) & 0xffu) - 127;
+    bits = (bits & 0x007fffffu) | 0x3f800000u;
+    float m = 1.0f;
+    std::memcpy(&m, &bits, sizeof(m));
+    if (m > 1.41421356f) {
+        m *= 0.5f;
+        ++exp;
+    }
+    const float u = (m - 1.0f) / (m + 1.0f);
+    const float u2 = u * u;
+    constexpr float c1 = 2.8853900817779268f; // 2 / ln(2)
+    constexpr float c3 = 0.9617966939259756f; // 2 / (3 ln(2))
+    constexpr float c5 = 0.5770780163555854f; // 2 / (5 ln(2))
+    return static_cast<float>(exp) + u * (c1 + u2 * (c3 + u2 * c5));
+}
+
+// Fast exact-precision float cube root (max rel error < 1e-6, preserves sign).
 inline float signedCubeRoot(float value)
 {
-    return std::cbrt(value);
+    if (value == 0.0f) {
+        return 0.0f;
+    }
+    const bool neg = value < 0.0f;
+    const float ax = neg ? -value : value;
+    uint32_t bits = 0;
+    std::memcpy(&bits, &ax, sizeof(bits));
+    bits = static_cast<uint32_t>((static_cast<uint64_t>(bits) * 0x55555556ull) >> 32) + 0x2a517d47u;
+    float y = 0.0f;
+    std::memcpy(&y, &bits, sizeof(y));
+    float y3 = y * y * y;
+    y *= (y3 + 2.0f * ax) / (2.0f * y3 + ax);
+    y3 = y * y * y;
+    y *= (y3 + 2.0f * ax) / (2.0f * y3 + ax);
+    return neg ? -y : y;
 }
 
 // ---- Guided filter ---------------------------------------------------------
@@ -396,21 +439,26 @@ void boxFilter(const std::vector<float> &source,
     result.resize(source.size());
     parallel::forRanges(0, static_cast<size_t>(width), 32,
                         [&](size_t begin, size_t end, unsigned) {
-        std::vector<double> sums(end - begin, 0.0);
-        const auto at = [&](int y, size_t x) {
-            return horizontal[static_cast<size_t>(std::clamp(y, 0, height - 1)) *
-                                  static_cast<size_t>(width) + x];
-        };
+        const size_t span = end - begin;
+        std::vector<double> sums(span, 0.0);
         for (int dy = -radius; dy <= radius; ++dy) {
-            for (size_t x = begin; x < end; ++x) {
-                sums[x - begin] += at(dy, x);
+            const float *srcRow = horizontal.data() +
+                static_cast<size_t>(std::clamp(dy, 0, height - 1)) * static_cast<size_t>(width) + begin;
+            for (size_t i = 0; i < span; ++i) {
+                sums[i] += srcRow[i];
             }
         }
         for (int y = 0; y < height; ++y) {
-            for (size_t x = begin; x < end; ++x) {
-                result[static_cast<size_t>(y) * static_cast<size_t>(width) + x] =
-                    static_cast<float>(sums[x - begin]) * scale;
-                sums[x - begin] += at(y + radius + 1, x) - at(y - radius, x);
+            float * __restrict__ outRow = result.data() +
+                static_cast<size_t>(y) * static_cast<size_t>(width) + begin;
+            const float * __restrict__ addRow = horizontal.data() +
+                static_cast<size_t>(std::min(y + radius + 1, height - 1)) * static_cast<size_t>(width) + begin;
+            const float * __restrict__ subRow = horizontal.data() +
+                static_cast<size_t>(std::max(y - radius, 0)) * static_cast<size_t>(width) + begin;
+            double * __restrict__ s = sums.data();
+            for (size_t i = 0; i < span; ++i) {
+                outRow[i] = static_cast<float>(s[i]) * scale;
+                s[i] += static_cast<double>(addRow[i]) - static_cast<double>(subRow[i]);
             }
         }
     });
@@ -828,6 +876,7 @@ SceneRenderer::SceneRenderer(const SceneImage &scene, const EditParams &params)
     const Matrix3 workFromCamera = workFromCameraMatrix(scene);
     const double exposure = std::exp2(params.exposureEv);
     m_exposureLog2 = static_cast<float>(params.exposureEv);
+    m_invExposure = static_cast<float>(1.0 / exposure);
     for (size_t row = 0; row < 3; ++row) {
         for (size_t column = 0; column < 3; ++column) {
             m_workFromCamera[row * 3 + column] = static_cast<float>(
@@ -836,6 +885,7 @@ SceneRenderer::SceneRenderer(const SceneImage &scene, const EditParams &params)
     }
 
     m_reconstruct = params.reconstructHighlights && scene.channelCeiling[1] < 1.0e8f;
+    m_useGuide = (params.highlights != 0.0 || params.shadows != 0.0);
     const float thresholdFraction = static_cast<float>(
         std::clamp(params.reconstructThreshold, 50.0, 99.0) / 100.0);
     for (size_t channel = 0; channel < 3; ++channel) {
@@ -981,7 +1031,7 @@ void SceneRenderer::shadeRow(const float *camera,
     const LinearToOklab &lab = oklab();
     const SrgbTable &encoder = srgbTable();
     const ToneGuide &guide = m_scene.guide;
-    const bool hasGuide = guide.width > 1 && guide.height > 1;
+    const bool hasGuide = m_useGuide && guide.width > 1 && guide.height > 1;
 
     int gy0 = 0;
     int gy1 = 0;
@@ -1017,26 +1067,29 @@ void SceneRenderer::shadeRow(const float *camera,
             continue;
         }
 
-        const float logNorm = std::log2(norm);
-        float base = logNorm;
-        if (hasGuide) {
-            const float clampedX = std::clamp(guideX[i], 0.0f, static_cast<float>(guide.width - 1));
-            const int gx0 = std::min(static_cast<int>(clampedX), guide.width - 2);
-            const float fx = clampedX - static_cast<float>(gx0);
-            const float w00 = (1.0f - fx) * (1.0f - fy);
-            const float w10 = fx * (1.0f - fy);
-            const float w01 = (1.0f - fx) * fy;
-            const float w11 = fx * fy;
-            const float a = a0[gx0] * w00 + a0[gx0 + 1] * w10 + a1[gx0] * w01 + a1[gx0 + 1] * w11;
-            const float b = b0[gx0] * w00 + b0[gx0 + 1] * w10 + b1[gx0] * w01 + b1[gx0 + 1] * w11;
-            // The guide was built without the Exposure setting, which is a pure
-            // shift in this domain.
-            base = a * (logNorm - m_exposureLog2) + b + m_exposureLog2;
-        }
+        const float logNorm = fastLog2(norm);
+        float toned = logNorm;
+        if (m_useGuide) {
+            float base = logNorm;
+            if (hasGuide) {
+                const float clampedX = std::clamp(guideX[i], 0.0f, static_cast<float>(guide.width - 1));
+                const int gx0 = std::min(static_cast<int>(clampedX), guide.width - 2);
+                const float fx = clampedX - static_cast<float>(gx0);
+                const float w00 = (1.0f - fx) * (1.0f - fy);
+                const float w10 = fx * (1.0f - fy);
+                const float w01 = (1.0f - fx) * fy;
+                const float w11 = fx * fy;
+                const float a = a0[gx0] * w00 + a0[gx0 + 1] * w10 + a1[gx0] * w01 + a1[gx0 + 1] * w11;
+                const float b = b0[gx0] * w00 + b0[gx0 + 1] * w10 + b1[gx0] * w01 + b1[gx0 + 1] * w11;
+                // The guide was built without the Exposure setting, which is a pure
+                // shift in this domain.
+                base = a * (logNorm - m_exposureLog2) + b + m_exposureLog2;
+            }
 
-        const float delta = lookup(m_deltaLut, base);
-        const float detail = lookup(m_detailLut, base);
-        const float toned = base + delta + (logNorm - base) * detail;
+            const float delta = lookup(m_deltaLut, base);
+            const float detail = lookup(m_detailLut, base);
+            toned = base + delta + (logNorm - base) * detail;
+        }
         const float display = lookup(m_toneLut, toned);
         const float ratio = display / norm;
 
@@ -1045,7 +1098,7 @@ void SceneRenderer::shadeRow(const float *camera,
             // where sharpening must hold back: deep shadows and R-sourced
             // highlights. Everywhere else stays 0, so texture sharpens freely.
             const float sceneLog2 = logNorm - m_exposureLog2;
-            const float level = std::exp2(sceneLog2);
+            const float level = norm * m_invExposure;
             const float rStart = m_scene.noise.rStart;
             const float shadowZone = 1.0f - static_cast<float>(
                 smoothstep(m_noiseLog2 + 1.0, m_noiseLog2 + 4.0, sceneLog2));
@@ -1066,29 +1119,27 @@ void SceneRenderer::shadeRow(const float *camera,
         // rises in the midtones, a bright orange keeps its strength and turns
         // yellow as red fills up, and near-neutral highlights go pale by themselves.
         // Local adjustments arrive as a shift, so texture and tone stay the same.
+        float curved[3];
         {
             const std::array<float, 9> &to = lab.rec709FromRec2020;
-            const std::array<float, 9> &from = lab.rec2020FromRec709;
             const float shift = toned - logNorm;
             const float linear[3] = {
                 to[0] * red + to[1] * green + to[2] * blue,
                 to[3] * red + to[4] * green + to[5] * blue,
                 to[6] * red + to[7] * green + to[8] * blue};
-            float curved[3];
             for (int channel = 0; channel < 3; ++channel) {
                 curved[channel] = linear[channel] > 1.0e-7f
-                    ? lookup(m_toneLut, std::log2(linear[channel]) + shift)
+                    ? lookup(m_toneLut, fastLog2(linear[channel]) + shift)
                     : linear[channel] * ratio;
             }
-            red = from[0] * curved[0] + from[1] * curved[1] + from[2] * curved[2];
-            green = from[3] * curved[0] + from[4] * curved[1] + from[5] * curved[2];
-            blue = from[6] * curved[0] + from[7] * curved[1] + from[8] * curved[2];
         }
 
+        float outRed, outGreen, outBlue;
         {
-            const float l = lab.toLms[0] * red + lab.toLms[1] * green + lab.toLms[2] * blue;
-            const float mm = lab.toLms[3] * red + lab.toLms[4] * green + lab.toLms[5] * blue;
-            const float s = lab.toLms[6] * red + lab.toLms[7] * green + lab.toLms[8] * blue;
+            const std::array<float, 9> &toLms709 = lab.lmsFromRec709;
+            const float l = toLms709[0] * curved[0] + toLms709[1] * curved[1] + toLms709[2] * curved[2];
+            const float mm = toLms709[3] * curved[0] + toLms709[4] * curved[1] + toLms709[5] * curved[2];
+            const float s = toLms709[6] * curved[0] + toLms709[7] * curved[1] + toLms709[8] * curved[2];
             const float lRoot = signedCubeRoot(l);
             const float mRoot = signedCubeRoot(mm);
             const float sRoot = signedCubeRoot(s);
@@ -1118,15 +1169,11 @@ void SceneRenderer::shadeRow(const float *camera,
             const float lc = lr * lr * lr;
             const float mc = mr * mr * mr;
             const float sc = sr * sr * sr;
-            red = lab.fromLms[0] * lc + lab.fromLms[1] * mc + lab.fromLms[2] * sc;
-            green = lab.fromLms[3] * lc + lab.fromLms[4] * mc + lab.fromLms[5] * sc;
-            blue = lab.fromLms[6] * lc + lab.fromLms[7] * mc + lab.fromLms[8] * sc;
+            const std::array<float, 9> &fromLms709 = lab.rec709FromLms;
+            outRed = fromLms709[0] * lc + fromLms709[1] * mc + fromLms709[2] * sc;
+            outGreen = fromLms709[3] * lc + fromLms709[4] * mc + fromLms709[5] * sc;
+            outBlue = fromLms709[6] * lc + fromLms709[7] * mc + fromLms709[8] * sc;
         }
-
-        const std::array<float, 9> &g = lab.rec709FromRec2020;
-        float outRed = g[0] * red + g[1] * green + g[2] * blue;
-        float outGreen = g[3] * red + g[4] * green + g[5] * blue;
-        float outBlue = g[6] * red + g[7] * green + g[8] * blue;
 
         // Out-of-gamut colors move in a straight line toward a gray, which keeps
         // their hue. In the shadows and midtones that gray is the color's own
@@ -1200,6 +1247,147 @@ void SceneRenderer::render(double sourceX,
     }
 }
 
+void SceneRenderer::renderRgb32(double sourceX,
+                                double sourceY,
+                                double sourceWidth,
+                                double sourceHeight,
+                                int outWidth,
+                                int outHeight,
+                                uint32_t *output,
+                                size_t stridePixels) const
+{
+    if (outWidth <= 0 || outHeight <= 0 || !m_scene.isValid()) {
+        return;
+    }
+
+    if (m_params.sharpenAmount > 0.0) {
+        const double stepX = sourceWidth / outWidth;
+        const double stepY = sourceHeight / outHeight;
+        const int paddedWidth = outWidth + 2;
+        const int paddedHeight = outHeight + 2;
+        const size_t paddedStride = static_cast<size_t>(paddedWidth) * 4;
+        std::vector<uint16_t> padded(paddedStride * static_cast<size_t>(paddedHeight));
+        std::vector<float> noise(static_cast<size_t>(paddedWidth) * static_cast<size_t>(paddedHeight));
+        renderPlain(sourceX - stepX, sourceY - stepY,
+                    sourceWidth + 2.0 * stepX, sourceHeight + 2.0 * stepY,
+                    paddedWidth, paddedHeight, padded.data(), paddedStride, noise.data());
+        sharpenDisplayRgb(padded.data(), paddedWidth, paddedHeight, paddedStride,
+                          m_params.sharpenAmount, noise.data());
+        parallel::forRows(outHeight, 32, [&](int y, unsigned) {
+            const uint16_t *src = padded.data() + static_cast<size_t>(y + 1) * paddedStride + 4;
+            uint32_t *dst = output + static_cast<size_t>(y) * stridePixels;
+            for (int x = 0; x < outWidth; ++x) {
+                const uint32_t r = static_cast<uint32_t>(src[x * 4 + 0] + 128u) / 257u;
+                const uint32_t g = static_cast<uint32_t>(src[x * 4 + 1] + 128u) / 257u;
+                const uint32_t b = static_cast<uint32_t>(src[x * 4 + 2] + 128u) / 257u;
+                dst[x] = 0xff000000u | (r << 16) | (g << 8) | b;
+            }
+        });
+        return;
+    }
+
+    // Direct row-by-row 16->8 conversion inside the worker loop (zero full-frame 16-bit buffer).
+    const double pixelStepX = sourceWidth / outWidth;
+    const double pixelStepY = sourceHeight / outHeight;
+
+    const float *pixels = m_scene.rgb.data();
+    int levelWidth = m_scene.width;
+    int levelHeight = m_scene.height;
+    double levelScale = 1.0;
+    const double step = std::min(pixelStepX, pixelStepY);
+    for (const SceneMip &mip : m_scene.mips) {
+        if (levelScale * 2.0 > step) {
+            break;
+        }
+        pixels = mip.rgb.data();
+        levelWidth = mip.width;
+        levelHeight = mip.height;
+        levelScale *= 2.0;
+    }
+
+    const ToneGuide &guide = m_scene.guide;
+    const double guideScaleX = guide.width > 0
+        ? static_cast<double>(guide.width) / m_scene.width : 0.0;
+    const double guideScaleY = guide.height > 0
+        ? static_cast<double>(guide.height) / m_scene.height : 0.0;
+
+    const bool exactGrid = levelScale == 1.0 &&
+        std::abs(pixelStepX - 1.0) < 1e-9 && std::abs(pixelStepY - 1.0) < 1e-9 &&
+        sourceX == std::floor(sourceX) && sourceY == std::floor(sourceY);
+
+    std::vector<int> x0Table(static_cast<size_t>(outWidth));
+    std::vector<int> x1Table(static_cast<size_t>(outWidth));
+    std::vector<float> fxTable(static_cast<size_t>(outWidth));
+    std::vector<float> guideX(static_cast<size_t>(outWidth));
+    const double invLevelScale = 1.0 / levelScale;
+    for (int x = 0; x < outWidth; ++x) {
+        const double centerX = sourceX + (x + 0.5) * pixelStepX;
+        guideX[static_cast<size_t>(x)] = static_cast<float>(centerX * guideScaleX - 0.5);
+        if (exactGrid) {
+            x0Table[static_cast<size_t>(x)] = std::clamp(static_cast<int>(sourceX) + x, 0, levelWidth - 1);
+        } else {
+            const double levelX = centerX * invLevelScale - 0.5;
+            const int x0 = std::clamp(static_cast<int>(std::floor(levelX)), 0, levelWidth - 1);
+            x0Table[static_cast<size_t>(x)] = x0;
+            x1Table[static_cast<size_t>(x)] = std::min(x0 + 1, levelWidth - 1);
+            fxTable[static_cast<size_t>(x)] = static_cast<float>(std::clamp(levelX - x0, 0.0, 1.0));
+        }
+    }
+
+    parallel::forRanges(0, static_cast<size_t>(outHeight), 8, [&](size_t begin, size_t end, unsigned) {
+        std::vector<float> row(static_cast<size_t>(outWidth) * 3);
+        std::vector<uint16_t> shaded(static_cast<size_t>(outWidth) * 4);
+        for (size_t yIdx = begin; yIdx < end; ++yIdx) {
+            const int y = static_cast<int>(yIdx);
+            const double centerY = sourceY + (y + 0.5) * pixelStepY;
+            if (exactGrid) {
+                const int py = std::clamp(static_cast<int>(sourceY) + y, 0, levelHeight - 1);
+                const float *srcRow = pixels + static_cast<size_t>(py) * static_cast<size_t>(levelWidth) * 3;
+                for (int x = 0; x < outWidth; ++x) {
+                    const float *src = srcRow + static_cast<size_t>(x0Table[static_cast<size_t>(x)]) * 3;
+                    float *target = row.data() + static_cast<size_t>(x) * 3;
+                    target[0] = src[0];
+                    target[1] = src[1];
+                    target[2] = src[2];
+                }
+            } else {
+                const double levelY = centerY * invLevelScale - 0.5;
+                const int y0 = std::clamp(static_cast<int>(std::floor(levelY)), 0, levelHeight - 1);
+                const int y1 = std::min(y0 + 1, levelHeight - 1);
+                const float fy = static_cast<float>(std::clamp(levelY - y0, 0.0, 1.0));
+                const float *row0 = pixels + static_cast<size_t>(y0) * static_cast<size_t>(levelWidth) * 3;
+                const float *row1 = pixels + static_cast<size_t>(y1) * static_cast<size_t>(levelWidth) * 3;
+                for (int x = 0; x < outWidth; ++x) {
+                    const size_t x0 = static_cast<size_t>(x0Table[static_cast<size_t>(x)]) * 3;
+                    const size_t x1 = static_cast<size_t>(x1Table[static_cast<size_t>(x)]) * 3;
+                    const float fx = fxTable[static_cast<size_t>(x)];
+                    const float *p00 = row0 + x0;
+                    const float *p10 = row0 + x1;
+                    const float *p01 = row1 + x0;
+                    const float *p11 = row1 + x1;
+                    float *target = row.data() + static_cast<size_t>(x) * 3;
+                    for (int c = 0; c < 3; ++c) {
+                        const float top = p00[c] + (p10[c] - p00[c]) * fx;
+                        const float bottom = p01[c] + (p11[c] - p01[c]) * fx;
+                        target[c] = top + (bottom - top) * fy;
+                    }
+                }
+            }
+            shadeRow(row.data(), outWidth, guideX.data(),
+                     static_cast<float>(centerY * guideScaleY - 0.5),
+                     shaded.data(), nullptr, static_cast<float>(invLevelScale));
+            uint32_t *dst = output + static_cast<size_t>(y) * stridePixels;
+            const uint16_t *src = shaded.data();
+            for (int x = 0; x < outWidth; ++x) {
+                const uint32_t r = static_cast<uint32_t>(src[x * 4 + 0] + 128u) / 257u;
+                const uint32_t g = static_cast<uint32_t>(src[x * 4 + 1] + 128u) / 257u;
+                const uint32_t b = static_cast<uint32_t>(src[x * 4 + 2] + 128u) / 257u;
+                dst[x] = 0xff000000u | (r << 16) | (g << 8) | b;
+            }
+        }
+    });
+}
+
 void SceneRenderer::renderPlain(double sourceX,
                                 double sourceY,
                                 double sourceWidth,
@@ -1243,52 +1431,73 @@ void SceneRenderer::renderPlain(double sourceX,
         std::abs(pixelStepX - 1.0) < 1e-9 && std::abs(pixelStepY - 1.0) < 1e-9 &&
         sourceX == std::floor(sourceX) && sourceY == std::floor(sourceY);
 
-    parallel::forRows(outHeight, 8, [&](int y, unsigned) {
-        std::vector<float> row(static_cast<size_t>(outWidth) * 3);
-        std::vector<float> guideX(static_cast<size_t>(outWidth));
-        const double centerY = sourceY + (y + 0.5) * pixelStepY;
+    // Precompute horizontal sampling & guideX coordinates once (shared across all rows).
+    std::vector<int> x0Table(static_cast<size_t>(outWidth));
+    std::vector<int> x1Table(static_cast<size_t>(outWidth));
+    std::vector<float> fxTable(static_cast<size_t>(outWidth));
+    std::vector<float> guideX(static_cast<size_t>(outWidth));
+    const double invLevelScale = 1.0 / levelScale;
+    for (int x = 0; x < outWidth; ++x) {
+        const double centerX = sourceX + (x + 0.5) * pixelStepX;
+        guideX[static_cast<size_t>(x)] = static_cast<float>(centerX * guideScaleX - 0.5);
+        if (exactGrid) {
+            x0Table[static_cast<size_t>(x)] = std::clamp(static_cast<int>(sourceX) + x, 0, levelWidth - 1);
+        } else {
+            const double levelX = centerX * invLevelScale - 0.5;
+            const int x0 = std::clamp(static_cast<int>(std::floor(levelX)), 0, levelWidth - 1);
+            x0Table[static_cast<size_t>(x)] = x0;
+            x1Table[static_cast<size_t>(x)] = std::min(x0 + 1, levelWidth - 1);
+            fxTable[static_cast<size_t>(x)] = static_cast<float>(std::clamp(levelX - x0, 0.0, 1.0));
+        }
+    }
 
-        for (int x = 0; x < outWidth; ++x) {
-            const double centerX = sourceX + (x + 0.5) * pixelStepX;
-            guideX[static_cast<size_t>(x)] = static_cast<float>(centerX * guideScaleX - 0.5);
-            float *target = row.data() + static_cast<size_t>(x) * 3;
+    parallel::forRanges(0, static_cast<size_t>(outHeight), 8, [&](size_t begin, size_t end, unsigned) {
+        std::vector<float> row(static_cast<size_t>(outWidth) * 3);
+        for (size_t yIdx = begin; yIdx < end; ++yIdx) {
+            const int y = static_cast<int>(yIdx);
+            const double centerY = sourceY + (y + 0.5) * pixelStepY;
 
             if (exactGrid) {
-                const int px = std::clamp(static_cast<int>(sourceX) + x, 0, levelWidth - 1);
                 const int py = std::clamp(static_cast<int>(sourceY) + y, 0, levelHeight - 1);
-                const float *source = pixels +
-                    (static_cast<size_t>(py) * static_cast<size_t>(levelWidth) + static_cast<size_t>(px)) * 3;
-                target[0] = source[0];
-                target[1] = source[1];
-                target[2] = source[2];
-                continue;
+                const float *srcRow = pixels + static_cast<size_t>(py) * static_cast<size_t>(levelWidth) * 3;
+                for (int x = 0; x < outWidth; ++x) {
+                    const float *source = srcRow + static_cast<size_t>(x0Table[static_cast<size_t>(x)]) * 3;
+                    float *target = row.data() + static_cast<size_t>(x) * 3;
+                    target[0] = source[0];
+                    target[1] = source[1];
+                    target[2] = source[2];
+                }
+            } else {
+                const double levelY = centerY * invLevelScale - 0.5;
+                const int y0 = std::clamp(static_cast<int>(std::floor(levelY)), 0, levelHeight - 1);
+                const int y1 = std::min(y0 + 1, levelHeight - 1);
+                const float fy = static_cast<float>(std::clamp(levelY - y0, 0.0, 1.0));
+                const float *row0 = pixels + static_cast<size_t>(y0) * static_cast<size_t>(levelWidth) * 3;
+                const float *row1 = pixels + static_cast<size_t>(y1) * static_cast<size_t>(levelWidth) * 3;
+                for (int x = 0; x < outWidth; ++x) {
+                    const size_t x0 = static_cast<size_t>(x0Table[static_cast<size_t>(x)]) * 3;
+                    const size_t x1 = static_cast<size_t>(x1Table[static_cast<size_t>(x)]) * 3;
+                    const float fx = fxTable[static_cast<size_t>(x)];
+                    const float *p00 = row0 + x0;
+                    const float *p10 = row0 + x1;
+                    const float *p01 = row1 + x0;
+                    const float *p11 = row1 + x1;
+                    float *target = row.data() + static_cast<size_t>(x) * 3;
+                    for (int c = 0; c < 3; ++c) {
+                        const float top = p00[c] + (p10[c] - p00[c]) * fx;
+                        const float bottom = p01[c] + (p11[c] - p01[c]) * fx;
+                        target[c] = top + (bottom - top) * fy;
+                    }
+                }
             }
 
-            const double levelX = centerX / levelScale - 0.5;
-            const double levelY = centerY / levelScale - 0.5;
-            const int x0 = std::clamp(static_cast<int>(std::floor(levelX)), 0, levelWidth - 1);
-            const int y0 = std::clamp(static_cast<int>(std::floor(levelY)), 0, levelHeight - 1);
-            const int x1 = std::min(x0 + 1, levelWidth - 1);
-            const int y1 = std::min(y0 + 1, levelHeight - 1);
-            const float fx = static_cast<float>(std::clamp(levelX - x0, 0.0, 1.0));
-            const float fy = static_cast<float>(std::clamp(levelY - y0, 0.0, 1.0));
-            const float *p00 = pixels + (static_cast<size_t>(y0) * static_cast<size_t>(levelWidth) + static_cast<size_t>(x0)) * 3;
-            const float *p10 = pixels + (static_cast<size_t>(y0) * static_cast<size_t>(levelWidth) + static_cast<size_t>(x1)) * 3;
-            const float *p01 = pixels + (static_cast<size_t>(y1) * static_cast<size_t>(levelWidth) + static_cast<size_t>(x0)) * 3;
-            const float *p11 = pixels + (static_cast<size_t>(y1) * static_cast<size_t>(levelWidth) + static_cast<size_t>(x1)) * 3;
-            for (int c = 0; c < 3; ++c) {
-                const float top = p00[c] + (p10[c] - p00[c]) * fx;
-                const float bottom = p01[c] + (p11[c] - p01[c]) * fx;
-                target[c] = top + (bottom - top) * fy;
-            }
+            shadeRow(row.data(), outWidth, guideX.data(),
+                     static_cast<float>(centerY * guideScaleY - 0.5),
+                     output + static_cast<size_t>(y) * strideValues,
+                     noiseCodes ? noiseCodes + static_cast<size_t>(y) * static_cast<size_t>(outWidth)
+                                : nullptr,
+                     static_cast<float>(invLevelScale));
         }
-
-        shadeRow(row.data(), outWidth, guideX.data(),
-                 static_cast<float>(centerY * guideScaleY - 0.5),
-                 output + static_cast<size_t>(y) * strideValues,
-                 noiseCodes ? noiseCodes + static_cast<size_t>(y) * static_cast<size_t>(outWidth)
-                            : nullptr,
-                 static_cast<float>(1.0 / levelScale));
     });
 }
 

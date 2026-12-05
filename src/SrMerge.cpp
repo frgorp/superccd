@@ -126,16 +126,19 @@ double detectRCeiling(const std::vector<uint32_t> &histogram, double nominal)
     while (top > 0 && bins[static_cast<size_t>(top)] == 0) {
         --top;
     }
-    // Real ceilings measured so far stay above 85% of the nominal level. Anything
-    // lower is a large bright area, such as a sky, and not saturation.
-    const int lowest = std::max(static_cast<int>(0.85 * nominal / kBinSize), kBelow + 1);
+    // Search down to 60% of the nominal level so high-ISO frames where R well
+    // capacity clips earlier than linear ISO scaling are still detected. Below
+    // 85% we require a sharper pile-up (2.5x the tail) to avoid bright skies.
+    const int highStart = std::max(static_cast<int>(0.85 * nominal / kBinSize), kBelow + 1);
+    const int lowest = std::max(static_cast<int>(0.60 * nominal / kBinSize), kBelow + 1);
     for (int bin = top; bin >= lowest; --bin) {
         const uint64_t count = bins[static_cast<size_t>(bin)];
         const uint64_t tail = bins[static_cast<size_t>(bin - kBelow)];
+        const double ratioRequired = bin >= highStart ? 1.5 : 2.5;
         if (count >= kMinimumCount &&
             count >= bins[static_cast<size_t>(bin - 1)] &&
             count >= bins[static_cast<size_t>(bin + 1)] &&
-            static_cast<double>(count) > 1.5 * static_cast<double>(tail)) {
+            static_cast<double>(count) > ratioRequired * static_cast<double>(tail)) {
             return (bin + 0.5) * kBinSize;
         }
     }
@@ -244,8 +247,62 @@ double rReadNoise(double iso)
 
 } // namespace
 
+double srEffectiveSScale(int color, const SrMergeParams &params)
+{
+    const double expScale = std::pow(2.0, std::clamp(params.sExposureEv, -2.0, 2.0));
+    if (color == 0) {
+        return expScale * std::clamp(params.sRedGain, 0.5, 1.5);
+    }
+    if (color == 2) {
+        return expScale * std::clamp(params.sBlueGain, 0.5, 1.5);
+    }
+    return expScale;
+}
+
+double srEffectiveRScale(int color, const SrMergeParams &params)
+{
+    const double expScale = std::pow(2.0, std::clamp(params.rExposureEv, -2.0, 2.0));
+    if (color == 0) {
+        return expScale * std::clamp(params.rRedGain, 0.5, 1.5);
+    }
+    if (color == 2) {
+        return expScale * std::clamp(params.rBlueGain, 0.5, 1.5);
+    }
+    return expScale;
+}
+
 double srBlendWeight(double normalizedS, const SrMergeParams &params)
 {
+    if (params.channelMode == SrChannelMode::SOnly) {
+        return 0.0;
+    }
+    if (params.channelMode == SrChannelMode::ROnly) {
+        return 1.0;
+    }
+
+    if (params.blendFormula != SrBlendFormula::SmoothCurve) {
+        const double m = std::clamp(params.s7Mix, 0.0, 1.0);
+        const double n = std::clamp(params.s7Power, 0.05, 4.0);
+        const double s = std::clamp(normalizedS, 0.0, 1.0);
+        switch (params.blendFormula) {
+        case SrBlendFormula::S7Simple:
+        case SrBlendFormula::S7Type2:
+            return m;
+        case SrBlendFormula::S7Type1:
+        case SrBlendFormula::S7Easy:
+            return std::clamp(2.0 * m * std::pow(s, n), 0.0, 1.0);
+        case SrBlendFormula::S7Linear:
+            return s < m ? 0.0 : 1.0;
+        case SrBlendFormula::SmoothCurve:
+            break;
+        }
+    }
+
+    const double mixStrength = std::clamp(params.rMixStrength, 0.0, 1.0);
+    if (mixStrength < 1e-6) {
+        return 0.0;
+    }
+
     const double start = std::clamp(params.start, 0.0, 1.0);
 
     // In the last sliver of the start control the R contribution fades to zero,
@@ -256,6 +313,7 @@ double srBlendWeight(double normalizedS, const SrMergeParams &params)
         const double u = (start - kFullWidthCeiling) / (1.0 - kFullWidthCeiling);
         fade = 1.0 - u * u * (3.0 - 2.0 * u);
     }
+    fade *= mixStrength;
     if (fade < 1e-6) {
         return 0.0;
     }
@@ -276,6 +334,41 @@ double srBlendWeight(double normalizedS, const SrMergeParams &params)
     constexpr double kEaseInGamma = 2.0;
     return fade * std::pow(
         t, std::exp(kEaseInGamma * std::clamp(params.smoothness, 0.0, 1.0)));
+}
+
+float evaluateS7RawBlend(float vs, float vr, float lum, const SrMergeParams &params)
+{
+    const float m = static_cast<float>(std::clamp(params.s7Mix, 0.0, 1.0));
+    const float g = static_cast<float>(std::clamp(params.s7Gamma, 0.05, 4.0));
+    const float n = static_cast<float>(std::clamp(params.s7Power, 0.05, 4.0));
+    const float clampedLum = std::clamp(lum, 0.0f, 1.0f);
+    const float vrSafe = std::max(vr, 0.0f);
+    const float vrG = vrSafe > 0.0f ? std::pow(vrSafe, 1.0f / g) : 0.0f;
+
+    switch (params.blendFormula) {
+    case SrBlendFormula::S7Simple:
+        return std::max((1.0f - m) * vs + m * vrG, 0.0f);
+    case SrBlendFormula::S7Type1: {
+        const float lPow = std::pow(clampedLum, n);
+        const float wS = std::clamp(2.0f * m * lPow, 0.0f, 1.0f);
+        const float wR = 8.0f * m * lPow;
+        return std::max((1.0f - wS) * vs + wR * vrG, 0.0f);
+    }
+    case SrBlendFormula::S7Type2:
+        return std::max((1.0f - m) * vs + vrG * n, 0.0f);
+    case SrBlendFormula::S7Easy: {
+        const float lPow = std::pow(clampedLum, n);
+        const float w = std::clamp(2.0f * m * lPow, 0.0f, 1.0f);
+        return std::max((1.0f - w) * vs + w * std::min(1.0f, vrG * 2.0f), 0.0f);
+    }
+    case SrBlendFormula::S7Linear:
+        return vs < m ? std::max(vs, 0.0f) : std::max(vrSafe * 16.0f * n, 0.0f);
+    case SrBlendFormula::SmoothCurve:
+    default: {
+        const float w = static_cast<float>(srBlendWeight(static_cast<double>(clampedLum), params));
+        return std::max(vs + (vrSafe * 16.0f - vs) * w, 0.0f);
+    }
+    }
 }
 
 void projectRToSSites(const std::vector<uint16_t> &rCfa,
@@ -548,14 +641,50 @@ SrMergeStats mergeSr(const std::vector<uint16_t> &sCfa,
     }
 
     const float scale = static_cast<float>(1.0 / std::max(nominalWhite, 1.0));
+    const float sScales[3] = {
+        static_cast<float>(srEffectiveSScale(0, params)),
+        static_cast<float>(srEffectiveSScale(1, params)),
+        static_cast<float>(srEffectiveSScale(2, params))};
+    const float rScales[3] = {
+        static_cast<float>(srEffectiveRScale(0, params)),
+        static_cast<float>(srEffectiveRScale(1, params)),
+        static_cast<float>(srEffectiveRScale(2, params))};
     const float gains[3] = {
-        static_cast<float>(calibration.gain[0]),
-        static_cast<float>(calibration.gain[1]),
-        static_cast<float>(calibration.gain[2])};
+        static_cast<float>(calibration.gain[0] * srEffectiveRScale(0, params)),
+        static_cast<float>(calibration.gain[1] * srEffectiveRScale(1, params)),
+        static_cast<float>(calibration.gain[2] * srEffectiveRScale(2, params))};
     const float intercepts[3] = {
-        static_cast<float>(calibration.intercept[0]),
-        static_cast<float>(calibration.intercept[1]),
-        static_cast<float>(calibration.intercept[2])};
+        static_cast<float>(calibration.intercept[0] * srEffectiveRScale(0, params)),
+        static_cast<float>(calibration.intercept[1] * srEffectiveRScale(1, params)),
+        static_cast<float>(calibration.intercept[2] * srEffectiveRScale(2, params))};
+
+    const bool rOnly = (params.channelMode == SrChannelMode::ROnly);
+    const bool useS7Formula = (params.channelMode == SrChannelMode::Merged &&
+                               params.blendFormula != SrBlendFormula::SmoothCurve);
+
+    // Precompute fast LUTs for s7raw formulas (Vr^(1/g) and L^n) so per-pixel
+    // merging avoids calling std::pow on 6 million sites.
+    constexpr int kS7LutSize = 16384;
+    std::vector<float> s7GammaLut;
+    std::vector<float> s7LumPowLut;
+    const float s7M = static_cast<float>(std::clamp(params.s7Mix, 0.0, 1.0));
+    const float s7G = static_cast<float>(std::clamp(params.s7Gamma, 0.05, 4.0));
+    const float s7N = static_cast<float>(std::clamp(params.s7Power, 0.05, 4.0));
+    if (useS7Formula) {
+        s7GammaLut.resize(kS7LutSize + 1);
+        const float invG = 1.0f / s7G;
+        s7GammaLut[0] = 0.0f;
+        for (int i = 1; i <= kS7LutSize; ++i) {
+            s7GammaLut[static_cast<size_t>(i)] =
+                std::pow(static_cast<float>(i) / static_cast<float>(kS7LutSize), invG);
+        }
+        s7LumPowLut.resize(kS7LutSize + 1);
+        s7LumPowLut[0] = 0.0f;
+        for (int i = 1; i <= kS7LutSize; ++i) {
+            s7LumPowLut[static_cast<size_t>(i)] =
+                std::pow(static_cast<float>(i) / static_cast<float>(kS7LutSize), s7N);
+        }
+    }
 
     SrMergeStats stats;
     std::mutex statsMutex;
@@ -572,21 +701,84 @@ SrMergeStats mergeSr(const std::vector<uint16_t> &sCfa,
                 continue;
             }
             const int color = srColorClass(channel);
-            const uint16_t sLevel = sCfa[index];
-            const float s = static_cast<float>(sLevel);
-            const float weight = blendTable[static_cast<size_t>(color)][sLevel];
-            float value = s;
             const float rRaw = projectedR[index];
-            if (weight > 0.0f && rRaw > 0.0f) {
-                const float r = std::max(rRaw * gains[color] + intercepts[color], 0.0f);
-                value = s + (r - s) * weight;
-                if (weight >= 1.0f) {
-                    ++localReplaced;
-                } else {
-                    ++localBlended;
+            float value = 0.0f;
+            if (rOnly) {
+                if (rRaw > 0.0f) {
+                    value = std::max(rRaw * gains[color] + intercepts[color], 0.0f) * scale;
                 }
+                ++localReplaced;
+            } else if (useS7Formula) {
+                const uint16_t sLevel = sCfa[index];
+                const float vs = static_cast<float>(sLevel) * sScales[color] * scale;
+                const float vr = std::max(rRaw * rScales[color] * scale, 0.0f);
+                const float lum = std::clamp(vs, 0.0f, 1.0f);
+                const float vrG = vr <= 1.0f
+                    ? s7GammaLut[static_cast<size_t>(vr * kS7LutSize + 0.5f)]
+                    : std::pow(vr, 1.0f / s7G);
+                const float lPow = s7LumPowLut[static_cast<size_t>(lum * kS7LutSize + 0.5f)];
+
+                switch (params.blendFormula) {
+                case SrBlendFormula::S7Simple:
+                    value = std::max((1.0f - s7M) * vs + s7M * vrG, 0.0f);
+                    if (s7M > 0.0f && rRaw > 0.0f) {
+                        ++localBlended;
+                    }
+                    break;
+                case SrBlendFormula::S7Type1: {
+                    const float wS = std::clamp(2.0f * s7M * lPow, 0.0f, 1.0f);
+                    const float wR = 8.0f * s7M * lPow;
+                    value = std::max((1.0f - wS) * vs + wR * vrG, 0.0f);
+                    if (wS >= 1.0f) {
+                        ++localReplaced;
+                    } else if (wS > 0.0f && rRaw > 0.0f) {
+                        ++localBlended;
+                    }
+                    break;
+                }
+                case SrBlendFormula::S7Type2:
+                    value = std::max((1.0f - s7M) * vs + vrG * s7N, 0.0f);
+                    if (rRaw > 0.0f) {
+                        ++localBlended;
+                    }
+                    break;
+                case SrBlendFormula::S7Easy: {
+                    const float w = std::clamp(2.0f * s7M * lPow, 0.0f, 1.0f);
+                    value = std::max((1.0f - w) * vs + w * std::min(1.0f, vrG * 2.0f), 0.0f);
+                    if (w >= 1.0f) {
+                        ++localReplaced;
+                    } else if (w > 0.0f && rRaw > 0.0f) {
+                        ++localBlended;
+                    }
+                    break;
+                }
+                case SrBlendFormula::S7Linear:
+                    if (vs < s7M) {
+                        value = std::max(vs, 0.0f);
+                    } else {
+                        value = std::max(vr * 16.0f * s7N, 0.0f);
+                        ++localReplaced;
+                    }
+                    break;
+                case SrBlendFormula::SmoothCurve:
+                    break;
+                }
+            } else {
+                const uint16_t sLevel = sCfa[index];
+                const float s = static_cast<float>(sLevel) * sScales[color];
+                const float weight = blendTable[static_cast<size_t>(color)][sLevel];
+                value = s;
+                if (weight > 0.0f && rRaw > 0.0f) {
+                    const float r = std::max(rRaw * gains[color] + intercepts[color], 0.0f);
+                    value = s + (r - s) * weight;
+                    if (weight >= 1.0f) {
+                        ++localReplaced;
+                    } else {
+                        ++localBlended;
+                    }
+                }
+                value *= scale;
             }
-            value *= scale;
             merged[index] = value;
             localMaximum = std::max(localMaximum, value);
         }

@@ -1,16 +1,12 @@
 #ifndef TRANSITIONCURVEWIDGET_H
 #define TRANSITIONCURVEWIDGET_H
 
+#include "SrMerge.h"
+
 #include <QWidget>
 
 // Visualizes the S->R merge curve used by SuperCCDProcessor when highlights
 // are blended between the small-pixel (S) and large-pixel (R) planes.
-//
-// The widget shows the weight applied to the R image (blendT) as a function of
-// the normalized S brightness. It mirrors the exact math from
-// SuperCCDProcessor.cpp::mergePixels (rTransitionDelay / rTransitionSmoothness
-// branch, with sDrivenHighlightsOnly == false) so the visual matches what
-// the actual pipeline does.
 class TransitionCurveWidget : public QWidget
 {
     Q_OBJECT
@@ -18,12 +14,15 @@ class TransitionCurveWidget : public QWidget
 public:
     explicit TransitionCurveWidget(QWidget *parent = nullptr);
 
-    // start in [0, 1]: S-brightness where the S->R merge starts.
-    // delay in [0, 1]: width of the S->R transition in normalized S units
-    //                  (0 = zero-width, 1 = up to 0.4 wide).
-    // smoothness in [0, 1]: ease-in exponent multiplier. 0 = straight line,
-    //                       1 = sharp ~90deg.
-    void setParameters(double start, double delay, double smoothness);
+    void setParameters(double start,
+                       double delay,
+                       double smoothness,
+                       double rMixStrength = 1.0,
+                       superccd::SrChannelMode channelMode = superccd::SrChannelMode::Merged,
+                       superccd::SrBlendFormula blendFormula = superccd::SrBlendFormula::SmoothCurve,
+                       double s7Mix = 0.5,
+                       double s7Gamma = 2.2,
+                       double s7Power = 1.0);
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
@@ -35,6 +34,12 @@ private:
     double m_start = 0.75;
     double m_delay = 0.20;
     double m_smoothness = 0.5;
+    double m_rMixStrength = 1.0;
+    superccd::SrChannelMode m_channelMode = superccd::SrChannelMode::Merged;
+    superccd::SrBlendFormula m_blendFormula = superccd::SrBlendFormula::SmoothCurve;
+    double m_s7Mix = 0.5;
+    double m_s7Gamma = 2.2;
+    double m_s7Power = 1.0;
 };
 
 #endif // TRANSITIONCURVEWIDGET_H

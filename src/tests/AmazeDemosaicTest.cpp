@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 int main()
@@ -25,9 +26,9 @@ int main()
     std::vector<uint16_t> rgb;
     int rgbWidth = 0;
     int rgbHeight = 0;
-    QString error;
+    std::string error;
     if (!demosaicSparseBayerAmaze(cfa, width, height, metadata, rgb, rgbWidth, rgbHeight, error)) {
-        std::fprintf(stderr, "AMaZE demosaic failed: %s\n", error.toUtf8().constData());
+        std::fprintf(stderr, "AMaZE demosaic failed: %s\n", error.c_str());
         return 1;
     }
 

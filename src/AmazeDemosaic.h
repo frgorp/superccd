@@ -1,10 +1,10 @@
 #ifndef AMAZEDEMOSAIC_H
 #define AMAZEDEMOSAIC_H
 
-#include "SuperCCDProcessor.h"
+#include "SuperCCDTypes.h"
 
-#include <QString>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 bool demosaicSparseBayerAmaze(const std::vector<uint16_t> &cfa,
@@ -14,6 +14,6 @@ bool demosaicSparseBayerAmaze(const std::vector<uint16_t> &cfa,
                               std::vector<uint16_t> &rgb,
                               int &rgbWidth,
                               int &rgbHeight,
-                              QString &error);
+                              std::string &error);
 
 #endif // AMAZEDEMOSAIC_H

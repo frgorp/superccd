@@ -6,9 +6,10 @@ Desktop application for converting Fujifilm FinePix `S3 Pro` and `S5 Pro` `.RAF`
 
 ## Project Status
 
-This repository is currently centered on one supported output path:
+This repository supports two raw DNG output paths:
 
-- `6MP Raw CFA DNG`
+- `6MP Raw CFA DNG` (rotated Bayer diamond canvas, for use with the included RawTherapee `.pp3` profile)
+- `Native SuperCCD DNG` (`CFALayout = 2`, staggered 45-degree Super CCD layout with `DefaultScale = 1x2`, for raw developers that natively understand Fujifilm Super CCD geometry without manual `-45°` rotation or cropping)
 
 That path is the stable result of the current work and is the main archival and editing output.
 
@@ -289,6 +290,20 @@ Convert a RAF file:
 ```powershell
 superccd2dng.exe input.raf output.dng --6mp-cfa
 ```
+
+Or export as a native Super CCD DNG (`CFALayout = 2`, unrotated staggered lattice):
+
+```powershell
+superccd2dng.exe input.raf output.dng --native-superccd
+```
+
+Optional S/R channel control flags:
+
+- `--channel-mode=merged|s-only|r-only` — choose merged S+R, pure S, or calibrated pure R output
+- `--r-mix=<0..1>` — maximum R blend weight in merged highlights (default `1.0`)
+- `--r-exposure=<-2..2>` — manual R channel exposure offset in EV relative to S (default `0.0`)
+- `--r-red-gain=<0.5..1.5>` / `--r-blue-gain=<0.5..1.5>` — fine R-channel color balance multipliers (default `1.0`)
+- `--export-planes` — export separate `_s_pixels.dng`, `_r_pixels.dng`, and `_sr_merged.dng` files
 
 Display the installed version without opening the GUI:
 

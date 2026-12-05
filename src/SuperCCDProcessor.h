@@ -23,6 +23,7 @@ enum class PreviewMethod {
 
 enum class ExportMode {
     RawCfa6MP,
+    NativeSuperCcdDng,
     Linear12MPExperimental
 };
 
@@ -39,6 +40,24 @@ struct ConversionSettings {
     // the slider stays meaningful across its full range.
     double rTransitionDelay = 0.20;
     double rTransitionSmoothness = 0.5;
+    // S->R channel mode and blend formula (S3/S5 Pro).
+    superccd::SrChannelMode srChannelMode = superccd::SrChannelMode::Merged;
+    superccd::SrBlendFormula srBlendFormula = superccd::SrBlendFormula::SmoothCurve;
+    // Maximum R blend weight (0..1, default 1.0) for SmoothCurve.
+    double rMixStrength = 1.0;
+    // Classic s7raw blend formula parameters (used when srBlendFormula != SmoothCurve).
+    double s7Mix = 0.5;
+    double s7Gamma = 2.2;
+    double s7Power = 1.0;
+    // Manual S exposure offset (-2.0..+2.0 EV) and S color balance (0.5..1.5).
+    double sExposureEv = 0.0;
+    double sRedGain = 1.0;
+    double sBlueGain = 1.0;
+    // Manual R exposure offset relative to S in stops (-2.0..+2.0 EV).
+    double rExposureEv = 0.0;
+    // Manual per-channel R color balance multipliers (0.5..1.5, default 1.0).
+    double rRedGain = 1.0;
+    double rBlueGain = 1.0;
     // R pixel noise reduction. 0..1 strength value.
     // rLumaNoiseReduction reduces luma noise in the R plane before merging.
     double rLumaNoiseReduction = 0.0;
@@ -152,9 +171,10 @@ public:
     struct ControlRelevance {
         bool transition = true;      // S->R merge (S3/S5 Pro) or EXR DR highlight merge
         bool rNoiseReduction = true; // Noise reduction of the R photosites (S3/S5 Pro)
-        bool previewMethod = true;   // Reconstruction / AMaZE choice (S3/S5 Pro)
-        bool planeExport = true;     // S and R plane images (S3/S5 Pro)
-        bool sensorDefects = false;  // Dead pixel removal and map (F200EXR)
+        bool previewMethod = true;       // Reconstruction / AMaZE choice (S3/S5 Pro)
+        bool planeExport = true;         // S and R plane images (S3/S5 Pro)
+        bool nativeSuperCcdExport = true; // Native CFALayout=2 Super CCD DNG (S3/S5 Pro)
+        bool sensorDefects = false;      // Dead pixel removal and map (F200EXR)
         // The renderer's rebuild of saturated highlights. F200EXR files rebuild
         // them in the develop, from the raw photosites, so it has nothing to do.
         bool highlightReconstruction = true;
@@ -313,7 +333,11 @@ private:
 
     CfaPreviewCache m_cfaPreviewCache;
     std::shared_ptr<superccd::f200exr::Capture> m_f200Capture;
-    BaseSceneCache m_baseScene;
+    // Separate cached base scenes (pre-NR/rotate) and final scenes (post-NR/rotate/finalize)
+    // for Merged (0), SOnly (1), and ROnly (2) so switching channels or tweaking unrelated
+    // controls never re-runs AMaZE demosaic or DCT noise reduction.
+    std::array<BaseSceneCache, 3> m_baseScenes;
+    std::array<BaseSceneCache, 3> m_finalScenes;
     int m_defectMapRevision = 0; // Bumped when a defect map changes
 };
 

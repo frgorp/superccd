@@ -1,5 +1,7 @@
 # SuperCCD SR — FinePix S3 Pro / S5 Pro RAW Editor & DNG Converter
 
+![SuperCCD SR Interface](docs/screenshot.png)
+
 A lightweight, fast, native **FLTK 1.4** desktop & CLI tool built exclusively for **Fujifilm FinePix S3 Pro and S5 Pro** dual-pixel SuperCCD SR `.RAF` files.
 
 Forked from [anibarro/superccd](https://github.com/anibarro/superccd), rewritten without Qt into a single self-contained statically linked Windows x64 executable (~4.4 MB, zero external DLLs) and native Linux binary.

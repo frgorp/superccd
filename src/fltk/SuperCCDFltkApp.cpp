@@ -804,6 +804,7 @@ struct App {
 
     // Center pane widgets
     FltkPreviewCanvas *canvas = nullptr;
+    Fl_Box *exifBar = nullptr;
     FltkHistogram *histogram = nullptr;
     Fl_Value_Slider *slZoom = nullptr;
     Fl_Button *btnWbPicker = nullptr;
@@ -855,6 +856,81 @@ struct App {
         if (statusBar) {
             statusBar->copy_label(msg.c_str());
             statusBar->redraw();
+        }
+    }
+
+    static std::string formatExifSummary(const SuperCCDMetadata &meta)
+    {
+        std::vector<std::string> parts;
+        auto trim = [](std::string s) {
+            while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+            while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+            return s;
+        };
+
+        std::string cam = trim(meta.model);
+        const std::string mk = trim(meta.make);
+        if (!mk.empty() && cam.find(mk) == std::string::npos) {
+            cam = cam.empty() ? mk : (mk + " " + cam);
+        }
+        if (!cam.empty()) parts.push_back(cam);
+
+        const std::string lens = trim(meta.lensModel);
+        if (!lens.empty()) parts.push_back(lens);
+
+        char buf[64];
+        if (meta.focalLength > 0.0) {
+            if (std::abs(meta.focalLength - std::round(meta.focalLength)) < 0.05) {
+                std::snprintf(buf, sizeof(buf), "%.0f mm", meta.focalLength);
+            } else {
+                std::snprintf(buf, sizeof(buf), "%.1f mm", meta.focalLength);
+            }
+            parts.push_back(buf);
+        }
+        if (meta.aperture > 0.0) {
+            if (std::abs(meta.aperture - std::round(meta.aperture)) < 0.05) {
+                std::snprintf(buf, sizeof(buf), "f/%.0f", meta.aperture);
+            } else {
+                std::snprintf(buf, sizeof(buf), "f/%.1f", meta.aperture);
+            }
+            parts.push_back(buf);
+        }
+        if (meta.shutter > 0.0) {
+            if (meta.shutter < 0.5) {
+                const int denom = std::max(1, static_cast<int>(std::lround(1.0 / meta.shutter)));
+                std::snprintf(buf, sizeof(buf), "1/%d s", denom);
+            } else {
+                std::snprintf(buf, sizeof(buf), "%.1f s", meta.shutter);
+            }
+            parts.push_back(buf);
+        }
+        if (meta.iso > 0.0) {
+            std::snprintf(buf, sizeof(buf), "ISO %.0f", meta.iso);
+            parts.push_back(buf);
+        }
+        if (!meta.dateTime.empty()) {
+            std::string dt = meta.dateTime;
+            if (dt.size() >= 10 && dt[4] == ':' && dt[7] == ':') {
+                dt[4] = '-';
+                dt[7] = '-';
+            }
+            parts.push_back(dt);
+        }
+
+        if (parts.empty()) return "  EXIF: (no metadata)";
+        std::string out = "  EXIF: ";
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (i > 0) out += "  |  ";
+            out += parts[i];
+        }
+        return out;
+    }
+
+    void setExifText(const std::string &text)
+    {
+        if (exifBar) {
+            exifBar->copy_label(text.c_str());
+            exifBar->redraw();
         }
     }
 
@@ -1303,6 +1379,8 @@ struct App {
         superccd::SceneImagePtr merged;
         superccd::SceneImagePtr s;
         superccd::SceneImagePtr r;
+        SuperCCDMetadata metadata;
+        bool hasMetadata = false;
     };
 
     static void onRenderCompleteAwake(void *data)
@@ -1316,6 +1394,7 @@ struct App {
         if (!res->ok) {
             app->canvas->clearScene("Preview failed:\n" + res->error);
             app->histogram->clear();
+            app->setExifText("  EXIF: --");
             app->setStatus("Preview failed: " + res->error);
             return;
         }
@@ -1335,6 +1414,9 @@ struct App {
         app->activeScene = nextActive;
         app->lastPreviewPath = res->inputPath;
         app->updatePreviewDisplay(resetView);
+        if (res->hasMetadata) {
+            app->setExifText(formatExifSummary(res->metadata));
+        }
 
         char msg[256];
         std::snprintf(msg, sizeof(msg), "Loaded %s (%dx%d, +%.1f EV headroom) in %.0f ms",
@@ -1389,6 +1471,10 @@ struct App {
                     else if (mode == superccd::SrChannelMode::ROnly) res->r = out;
                     else res->merged = out;
                 }
+            }
+            if (res->ok && engine.hasCachedMetadata()) {
+                res->metadata = engine.cachedMetadata();
+                res->hasMetadata = true;
             }
             res->elapsedMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - t0).count();
@@ -1663,6 +1749,7 @@ int runSuperCcdFltkApp(int argc, char *argv[], const std::string &initialFile)
             a->rScene.reset();
             a->canvas->clearScene();
             a->histogram->clear();
+            a->setExifText("  EXIF: --");
             a->setStatus("Cleared file list.");
         }, &app);
         ly += 30;
@@ -1768,7 +1855,14 @@ int runSuperCcdFltkApp(int argc, char *argv[], const std::string &initialFile)
         tb->resizable(tbSpacer);
         tb->end();
 
-        app.canvas = new FltkPreviewCanvas(centerX, toolbarH, centerW, bodyH - toolbarH - histH);
+        constexpr int exifH = 22;
+        app.canvas = new FltkPreviewCanvas(centerX, toolbarH, centerW, bodyH - toolbarH - histH - exifH);
+        app.exifBar = new Fl_Box(centerX, bodyH - histH - exifH, centerW, exifH, "  EXIF: --");
+        app.exifBar->box(FL_FLAT_BOX);
+        app.exifBar->color(fl_rgb_color(32, 35, 41));
+        app.exifBar->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
+        app.exifBar->labelsize(11);
+        app.exifBar->labelcolor(fl_rgb_color(185, 192, 205));
         app.histogram = new FltkHistogram(centerX, bodyH - histH, centerW, histH);
 
         app.canvas->onZoomChanged = [&app](double z) {

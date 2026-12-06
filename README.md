@@ -14,7 +14,7 @@ Forked from [anibarro/superccd](https://github.com/anibarro/superccd), rewritten
 - **Highlight Recovery Controls:** Per-channel highlight reconstruction toggle with `Threshold (50–99%)` and `Neutralize (0–100%)` to eliminate magenta/cyan clipped highlight casts.
 - **High-Performance Pipeline:**
   - Persistent worker thread pool
-  - Direct cache-tiled AMaZE demosaicing with empty-tile skipping
+  - Direct cache-tiled AMaZE demosaicing with empty-tile skipping and full **12.3 MP (`~4287×2877`)** native honeycomb 45° rectification (exact 1:1 photosite copy + Catmull-Rom bicubic gap reconstruction, preserving the √2× horizontal/vertical SuperCCD resolution boost)
   - Vectorized 8×8 DCT luminance & chroma noise reduction
   - Cached viewport tile rendering with pan/zoom, spot WB picker, EXIF readout, and live RGB histogram
   - Non-blocking background preview decoding and per-folder `.superccd_settings.json` persistence

@@ -433,93 +433,145 @@ bool rectifyDemosaicedRgb(const std::vector<uint16_t> &rgb,
         return std::pair<int, int>(start, end);
     };
 
-    constexpr double kInvSqrt2 = 0.7071067811865476;
-    double minNativeX = std::numeric_limits<double>::max();
-    double minNativeY = std::numeric_limits<double>::max();
-    double maxNativeX = std::numeric_limits<double>::lowest();
-    double maxNativeY = std::numeric_limits<double>::lowest();
+    // Map the 45-degree SuperCCD diamond onto the full 1:1 upright honeycomb grid
+    // (~4256x2848 / 12.1 MP on S3/S5 Pro), preserving the full sqrt(2)x horizontal
+    // and vertical sampling density of the octagonal honeycomb lattice.
+    int minX = std::numeric_limits<int>::max();
+    int minY = std::numeric_limits<int>::max();
+    int maxX = std::numeric_limits<int>::lowest();
+    int maxY = std::numeric_limits<int>::lowest();
 
     for (int row = 0; row < height; ++row) {
         const auto [start, end] = rowBounds(row);
         if (start >= end) continue;
         const int endpoints[2] = {start, end - 1};
         for (int col : endpoints) {
-            const double nativeX = static_cast<double>(fujiWidth - row + col) * kInvSqrt2;
-            const double nativeY = static_cast<double>(row + col - fujiWidth) * kInvSqrt2;
-            minNativeX = std::min(minNativeX, nativeX);
-            minNativeY = std::min(minNativeY, nativeY);
-            maxNativeX = std::max(maxNativeX, nativeX);
-            maxNativeY = std::max(maxNativeY, nativeY);
+            const int diagX = fujiWidth - row + col;
+            const int diagY = row + col - fujiWidth;
+            minX = std::min(minX, diagX);
+            minY = std::min(minY, diagY);
+            maxX = std::max(maxX, diagX);
+            maxY = std::max(maxY, diagY);
         }
     }
-    if (!(minNativeX <= maxNativeX) || !(minNativeY <= maxNativeY)) {
+    if (minX > maxX || minY > maxY) {
         error = "Invalid Fuji sensor geometry.";
         return false;
     }
 
-    const int nativeWidth = std::max(1, static_cast<int>(std::floor(maxNativeX - minNativeX + 1.5)));
-    const int nativeHeight = std::max(1, static_cast<int>(std::floor(maxNativeY - minNativeY + 1.5)));
-    const size_t nativePixelCount = static_cast<size_t>(nativeWidth) * static_cast<size_t>(nativeHeight);
+    // Trim 1 pixel inside the extreme diamond tips so every output edge is solidly populated.
+    if (maxX - minX >= 4) { ++minX; --maxX; }
+    if (maxY - minY >= 4) { ++minY; --maxY; }
 
-    auto isInsideDiamond = [&](int x, int y) {
-        if (y < 0 || y >= height || x < 0 || x >= width) return false;
-        const auto [start, end] = rowBounds(y);
-        return x >= start && x < end;
+    const int outWidth = maxX - minX + 1;
+    const int outHeight = maxY - minY + 1;
+    const size_t outPixelCount = static_cast<size_t>(outWidth) * static_cast<size_t>(outHeight);
+
+    auto isInsideDiamond = [&](int c, int r) {
+        if (r < 0 || r >= height || c < 0 || c >= width) return false;
+        const auto [start, end] = rowBounds(r);
+        return c >= start && c < end;
     };
 
-    auto sampleRgb = [&](double srcX, double srcY, float out[3]) {
-        if (srcX < 0.0 || srcX > static_cast<double>(width - 1) ||
-            srcY < 0.0 || srcY > static_cast<double>(height - 1)) {
-            out[0] = out[1] = out[2] = 0.0f;
-            return;
-        }
-        const int x0 = static_cast<int>(std::floor(srcX));
-        const int y0 = static_cast<int>(std::floor(srcY));
-        const int x1 = std::min(x0 + 1, width - 1);
-        const int y1 = std::min(y0 + 1, height - 1);
-        const float fx = static_cast<float>(srcX - static_cast<double>(x0));
-        const float fy = static_cast<float>(srcY - static_cast<double>(y0));
-        const float w00 = (1.0f - fx) * (1.0f - fy);
-        const float w10 = fx * (1.0f - fy);
-        const float w01 = (1.0f - fx) * fy;
-        const float w11 = fx * fy;
-
-        const bool in00 = w00 > 0.0f && isInsideDiamond(x0, y0);
-        const bool in10 = w10 > 0.0f && isInsideDiamond(x1, y0);
-        const bool in01 = w01 > 0.0f && isInsideDiamond(x0, y1);
-        const bool in11 = w11 > 0.0f && isInsideDiamond(x1, y1);
-        const float weightSum = (in00 ? w00 : 0.0f) + (in10 ? w10 : 0.0f) +
-                                (in01 ? w01 : 0.0f) + (in11 ? w11 : 0.0f);
-        if (weightSum <= 0.0f) {
-            out[0] = out[1] = out[2] = 0.0f;
-            return;
-        }
-        const uint16_t *p00 = rgb.data() + (static_cast<size_t>(y0) * static_cast<size_t>(width) + static_cast<size_t>(x0)) * 3;
-        const uint16_t *p10 = rgb.data() + (static_cast<size_t>(y0) * static_cast<size_t>(width) + static_cast<size_t>(x1)) * 3;
-        const uint16_t *p01 = rgb.data() + (static_cast<size_t>(y1) * static_cast<size_t>(width) + static_cast<size_t>(x0)) * 3;
-        const uint16_t *p11 = rgb.data() + (static_cast<size_t>(y1) * static_cast<size_t>(width) + static_cast<size_t>(x1)) * 3;
-        const float scale = codeScale / weightSum;
-        const float fw00 = in00 ? w00 : 0.0f;
-        const float fw10 = in10 ? w10 : 0.0f;
-        const float fw01 = in01 ? w01 : 0.0f;
-        const float fw11 = in11 ? w11 : 0.0f;
-        out[0] = (p00[0] * fw00 + p10[0] * fw10 + p01[0] * fw01 + p11[0] * fw11) * scale;
-        out[1] = (p00[1] * fw00 + p10[1] * fw10 + p01[1] * fw01 + p11[1] * fw11) * scale;
-        out[2] = (p00[2] * fw00 + p10[2] * fw10 + p01[2] * fw01 + p11[2] * fw11) * scale;
+    auto floorDiv2 = [](int v) -> int {
+        return v >= 0 ? (v / 2) : ((v - 1) / 2);
     };
 
-    scene.width = nativeWidth;
-    scene.height = nativeHeight;
-    scene.rgb.assign(nativePixelCount * 3, 0.0f);
-    constexpr double kSqrt2 = 1.4142135623730951;
-    superccd::parallel::forRows(nativeHeight, 8, [&](int y, unsigned) {
-        for (int x = 0; x < nativeWidth; ++x) {
-            const double diagX = (static_cast<double>(x) + minNativeX) * kSqrt2;
-            const double diagY = (static_cast<double>(y) + minNativeY) * kSqrt2;
-            const double srcCol = (diagX + diagY) * 0.5;
-            const double srcRow = fujiWidth + (diagY - diagX) * 0.5;
-            sampleRgb(srcCol, srcRow, scene.rgb.data() +
-                (static_cast<size_t>(y) * static_cast<size_t>(nativeWidth) + static_cast<size_t>(x)) * 3);
+    scene.width = outWidth;
+    scene.height = outHeight;
+    scene.rgb.assign(outPixelCount * 3, 0.0f);
+
+    // Fixed Catmull-Rom bicubic weights at exact half-pixel offset (0.5):
+    // [-1/16, 9/16, 9/16, -1/16].
+    constexpr float kCatmull[4] = {-0.0625f, 0.5625f, 0.5625f, -0.0625f};
+
+    superccd::parallel::forRows(outHeight, 8, [&](int oy, unsigned) {
+        const int diagY = oy + minY;
+        float *dstRow = scene.rgb.data() + static_cast<size_t>(oy) * static_cast<size_t>(outWidth) * 3;
+        for (int ox = 0; ox < outWidth; ++ox) {
+            const int diagX = ox + minX;
+            float *out = dstRow + static_cast<size_t>(ox) * 3;
+
+            const int sumXY = diagX + diagY;
+            const int diffYX = diagY - diagX;
+
+            if ((sumXY & 1) == 0) {
+                // Exact photosite position: copy AMaZE RGB directly with zero interpolation blur.
+                const int col = sumXY / 2;
+                const int row = fujiWidth + (diffYX / 2);
+                if (isInsideDiamond(col, row)) {
+                    const uint16_t *p = rgb.data() +
+                        (static_cast<size_t>(row) * static_cast<size_t>(width) + static_cast<size_t>(col)) * 3;
+                    out[0] = p[0] * codeScale;
+                    out[1] = p[1] * codeScale;
+                    out[2] = p[2] * codeScale;
+                } else {
+                    // Nearest valid neighbor fallback on extreme diamond boundary
+                    const int cc = std::clamp(col, 0, width - 1);
+                    const int rr = std::clamp(row, 0, height - 1);
+                    const uint16_t *p = rgb.data() +
+                        (static_cast<size_t>(rr) * static_cast<size_t>(width) + static_cast<size_t>(cc)) * 3;
+                    out[0] = p[0] * codeScale;
+                    out[1] = p[1] * codeScale;
+                    out[2] = p[2] * codeScale;
+                }
+                continue;
+            }
+
+            // Honeycomb gap position: exact half-pixel center (c0 + 0.5, r0 + 0.5).
+            const int c0 = floorDiv2(sumXY);
+            const int r0 = fujiWidth + floorDiv2(diffYX);
+
+            // Fast interior path: diamond is convex, so checking the 4 corners of the 4x4
+            // stencil guarantees all 16 samples lie inside the valid sensor diamond.
+            if (isInsideDiamond(c0 - 1, r0 - 1) && isInsideDiamond(c0 + 2, r0 - 1) &&
+                isInsideDiamond(c0 - 1, r0 + 2) && isInsideDiamond(c0 + 2, r0 + 2)) {
+                float rSum = 0.0f, gSum = 0.0f, bSum = 0.0f;
+                for (int dy = 0; dy < 4; ++dy) {
+                    const float wy = kCatmull[dy];
+                    const uint16_t *rowPtr = rgb.data() +
+                        (static_cast<size_t>(r0 - 1 + dy) * static_cast<size_t>(width) +
+                         static_cast<size_t>(c0 - 1)) * 3;
+                    const float rx = kCatmull[0] * rowPtr[0] + kCatmull[1] * rowPtr[3] +
+                                     kCatmull[2] * rowPtr[6] + kCatmull[3] * rowPtr[9];
+                    const float gx = kCatmull[0] * rowPtr[1] + kCatmull[1] * rowPtr[4] +
+                                     kCatmull[2] * rowPtr[7] + kCatmull[3] * rowPtr[10];
+                    const float bx = kCatmull[0] * rowPtr[2] + kCatmull[1] * rowPtr[5] +
+                                     kCatmull[2] * rowPtr[8] + kCatmull[3] * rowPtr[11];
+                    rSum += wy * rx;
+                    gSum += wy * gx;
+                    bSum += wy * bx;
+                }
+                out[0] = std::max(rSum, 0.0f) * codeScale;
+                out[1] = std::max(gSum, 0.0f) * codeScale;
+                out[2] = std::max(bSum, 0.0f) * codeScale;
+            } else {
+                // Border fallback: average valid samples in the immediate 2x2 diamond cell.
+                float rSum = 0.0f, gSum = 0.0f, bSum = 0.0f;
+                int count = 0;
+                for (int dy = 0; dy <= 1; ++dy) {
+                    const int rr = r0 + dy;
+                    for (int dx = 0; dx <= 1; ++dx) {
+                        const int cc = c0 + dx;
+                        if (isInsideDiamond(cc, rr)) {
+                            const uint16_t *p = rgb.data() +
+                                (static_cast<size_t>(rr) * static_cast<size_t>(width) + static_cast<size_t>(cc)) * 3;
+                            rSum += p[0];
+                            gSum += p[1];
+                            bSum += p[2];
+                            ++count;
+                        }
+                    }
+                }
+                if (count > 0) {
+                    const float inv = codeScale / static_cast<float>(count);
+                    out[0] = rSum * inv;
+                    out[1] = gSum * inv;
+                    out[2] = bSum * inv;
+                } else {
+                    out[0] = out[1] = out[2] = 0.0f;
+                }
+            }
         }
     });
     return true;

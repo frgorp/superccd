@@ -86,6 +86,10 @@ superccd2dng [photo.RAF]
 
 # Convert via CLI to lossless Native SuperCCD DNG (using automatic blend analysis)
 superccd2dng input.RAF output.dng --native-superccd --auto-blend
+
+# Or export a developed 12.3 MP JPEG / 16-bit TIFF directly from the CLI
+superccd2dng input.RAF output.jpg --blend-formula=filmic --start=0.76 --delay=0.38 --smoothness=0.55
+superccd2dng input.RAF output.tif --auto-blend
 ```
 
 Run `superccd2dng --help` for the full list of CLI flags.

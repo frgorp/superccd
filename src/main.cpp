@@ -1,7 +1,10 @@
+#include "DngWriter.h"
 #include "SuperCCDEngine.h"
 #include "fltk/SuperCCDFltkApp.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -166,21 +169,25 @@ static void print_help()
     const char *help =
         "SuperCCD2DNG " APP_VERSION_STRING " — Fujifilm FinePix S3/S5 Pro Dual-Pixel S+R RAW Converter\n"
         "Usage:\n"
-        "  superccd2dng [file.raf]                         Launch GUI (optionally opening file.raf)\n"
-        "  superccd2dng input.raf output.dng [options]     CLI conversion\n"
+        "  superccd2dng [file.raf]                                    Launch GUI (optionally opening file.raf)\n"
+        "  superccd2dng input.raf output.{dng|jpg|tif} [options]      CLI conversion\n"
         "Options:\n"
-        "  --native-superccd        Lossless CFALayout=2 Native SuperCCD DNG (default)\n"
+        "  --native-superccd        Lossless CFALayout=2 Native SuperCCD DNG (default for .dng)\n"
         "  --6mp                    6 MP square CFA DNG\n"
-        "  --blend-formula=<name>   smooth|filmic|highlight|snr|s7-easy|s7-simple|s7-type1|s7-type2|s7-linear\n"
+        "  --blend-formula=<name>   smooth|filmic|highlight|snr|easy|simple|type1|type2|linear\n"
         "  --auto-blend             Automatically choose the best S->R blend for the input frame\n"
-        "  --start=<0..1>           Smooth curve S->R transition start\n"
-        "  --delay=<0.01..1>        Smooth curve S->R transition delay\n"
-        "  --smoothness=<0..1>      Smooth curve transition smoothness\n"
-        "  --r-mix=<0..1>           Smooth curve R-pixel highlight mix\n"
-        "  --s7-mix=<0..1>          s7raw blend mix\n"
-        "  --s7-gamma=<0.5..4>      s7raw blend gamma\n"
-        "  --s7-power=<0.1..4>      s7raw blend power\n"
+        "  --start=<0..1>           Curve S->R transition start\n"
+        "  --delay=<0.01..1>        Curve S->R transition width\n"
+        "  --smoothness=<0..1>      Curve transition smoothness\n"
+        "  --r-mix=<0..1>           Curve R-pixel highlight mix\n"
+        "  --s7-mix=<0..1>          Classic blend mix (m)\n"
+        "  --s7-gamma=<0.5..4>      Classic blend gamma (g)\n"
+        "  --s7-power=<0.1..4>      Classic blend power (n)\n"
+        "  --luma-nr=<0..1>         Luminance NR for JPG/TIFF export (default 0.5)\n"
+        "  --chroma-nr=<0..1>       Chroma NR for JPG/TIFF export (default 0.5)\n"
         "  --r-luma-nr=<0..1>       R-pixel luminance NR\n"
+        "  --max-width=<px>         Resize JPG/TIFF output to max width (0 = full 12.3 MP)\n"
+        "  --jpeg-quality=<1..100>  JPEG quality (default 92)\n"
         "  --channel-mode=<m>       merged|s-only|r-only\n"
         "  --s-exposure=<-2..2>     S-channel exposure offset (EV)\n"
         "  --s-red-gain=<0.5..1.5>  S-channel red gain\n"
@@ -215,10 +222,12 @@ int main(int argc, char *argv[])
         }
     }
 
-    // CLI conversion mode: superccd2dng <input.raf> <output.dng> [options...]
+    // CLI conversion mode: superccd2dng <input.raf> <output.{dng|jpg|tif}> [options...]
     if (argc >= 3 && argv[1][0] != '-' && argv[2][0] != '-') {
         ConversionSettings settings;
         bool autoBlend = false;
+        int maxWidth = 0;
+        int jpegQuality = 92;
         for (int i = 3; i < argc; ++i) {
             if (std::strcmp(argv[i], "--auto-blend") == 0) {
                 autoBlend = true;
@@ -235,10 +244,18 @@ int main(int argc, char *argv[])
                 settings.rTransitionStart = std::clamp(std::atof(argv[i] + 8), 0.0, 1.0);
             } else if (std::strncmp(argv[i], "--delay=", 8) == 0) {
                 settings.rTransitionDelay = std::clamp(std::atof(argv[i] + 8), 0.01, 1.0);
-            } else if (std::strncmp(argv[i], "--smoothness=", 12) == 0) {
-                settings.rTransitionSmoothness = std::clamp(std::atof(argv[i] + 12), 0.0, 1.0);
+            } else if (std::strncmp(argv[i], "--smoothness=", 13) == 0) {
+                settings.rTransitionSmoothness = std::clamp(std::atof(argv[i] + 13), 0.0, 1.0);
+            } else if (std::strncmp(argv[i], "--luma-nr=", 10) == 0) {
+                settings.lumaNoiseReduction = std::clamp(std::atof(argv[i] + 10), 0.0, 1.0);
+            } else if (std::strncmp(argv[i], "--chroma-nr=", 12) == 0) {
+                settings.chromaNoiseReduction = std::clamp(std::atof(argv[i] + 12), 0.0, 1.0);
             } else if (std::strncmp(argv[i], "--r-luma-nr=", 12) == 0) {
                 settings.rLumaNoiseReduction = std::clamp(std::atof(argv[i] + 12), 0.0, 1.0);
+            } else if (std::strncmp(argv[i], "--max-width=", 12) == 0) {
+                maxWidth = std::max(0, std::atoi(argv[i] + 12));
+            } else if (std::strncmp(argv[i], "--jpeg-quality=", 15) == 0) {
+                jpegQuality = std::clamp(std::atoi(argv[i] + 15), 1, 100);
             } else if (std::strncmp(argv[i], "--channel-mode=", 15) == 0) {
                 const char *mode = argv[i] + 15;
                 if (std::strcmp(mode, "s-only") == 0 || std::strcmp(mode, "s") == 0) {
@@ -311,6 +328,55 @@ int main(int argc, char *argv[])
             const std::string info = rec.summary + "\n";
             write_console_message(info.c_str(), false);
         }
+        std::string outExt = std::filesystem::path(argv[2]).extension().string();
+        std::transform(outExt.begin(), outExt.end(), outExt.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const bool isJpg = (outExt == ".jpg" || outExt == ".jpeg");
+        const bool isTif = (outExt == ".tif" || outExt == ".tiff");
+
+        if (isJpg || isTif) {
+            settings.previewMethod = PreviewMethod::AmazeDebayer;
+            settings.previewRotation = SuperCCDEngine::readFileRotationDegrees(argv[1]);
+            superccd::SceneImagePtr scene;
+            if (!engine.renderScene(argv[1], settings, scene, error)) {
+                const std::string msg = "Render failed: " + error + "\n";
+                write_console_message(msg.c_str(), true);
+                return 2;
+            }
+            superccd::EditParams edit;
+            edit.reconstructHighlights = true;
+            edit.reconstructThreshold = 92.0;
+            edit.reconstructNeutralize = 60.0;
+
+            bool ok = false;
+            if (isJpg) {
+                RgbImage8 img;
+                if (maxWidth > 0 && maxWidth < scene->width) {
+                    superccd::SceneRenderer renderer(*scene, edit);
+                    const double aspect = static_cast<double>(scene->height) /
+                                          static_cast<double>(std::max(scene->width, 1));
+                    const int outH = std::max(1, static_cast<int>(std::lround(maxWidth * aspect)));
+                    img = SuperCCDEngine::renderRegionRgb24(
+                        renderer, 0.0, 0.0,
+                        static_cast<double>(scene->width), static_cast<double>(scene->height),
+                        maxWidth, outH);
+                } else {
+                    img = SuperCCDEngine::renderFullRgb24(*scene, edit);
+                }
+                ok = DngWriter::writeRgbJpeg(argv[2], img, jpegQuality, error);
+            } else {
+                const RgbImage16 img16 = SuperCCDEngine::renderFullRgb16(*scene, edit);
+                const SuperCCDMetadata *meta = engine.hasCachedMetadata() ? &engine.cachedMetadata() : nullptr;
+                ok = DngWriter::writeRgbTiff16(argv[2], img16, meta, error);
+            }
+            if (!ok) {
+                const std::string msg = "Image export failed: " + error + "\n";
+                write_console_message(msg.c_str(), true);
+                return 2;
+            }
+            return 0;
+        }
+
         if (!engine.process(argv[1], argv[2], settings, error)) {
             const std::string msg = "Conversion failed: " + error + "\n";
             write_console_message(msg.c_str(), true);

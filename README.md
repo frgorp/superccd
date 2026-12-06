@@ -10,7 +10,7 @@ Forked from [anibarro/superccd](https://github.com/anibarro/superccd), rewritten
 
 - **Lossless Native SuperCCD DNG (`CFALayout = 2`) Export:** Packs the merged S+R diamond CFA grid losslessly into standard 16-bit DNG files compatible with Lightroom, Adobe Camera Raw, RawTherapee, and LibRaw.
 - **Independent S, R, and S+R Channel Editing:** Edit the primary **S** (high-sensitivity shadows/midtones) and **R** (low-sensitivity highlight recovery) channels independently or together, then blend them live.
-- **9 S→R Blend Modes + One-Click Auto Blend:** Includes `Smooth Curve`, `Filmic Soft Knee` ($C^2$ quintic roll-off for skies/portraits), `Highlight Priority (HDR)`, `SNR-Optimal (High ISO)`, and all 5 classic `s7raw` blend equations — plus an **Auto Blend** analyzer that measures S clipping, R highlight headroom, and ISO to pick the optimal curve automatically.
+- **9 S→R Blend Modes + One-Click Auto Blend:** Includes `Smooth Curve`, `Filmic Soft Knee` ($C^2$ quintic roll-off for skies/portraits), `Highlight Priority (HDR)`, `SNR-Optimal (High ISO)`, and 5 classic blend equations (`Easy`, `Simple`, `Type 1`, `Type 2`, `Linear`) — plus an **Auto Blend** analyzer that measures S clipping, R highlight headroom, and ISO to pick the optimal curve automatically.
 - **Highlight Recovery Controls:** Per-channel highlight reconstruction toggle with `Threshold (50–99%)` and `Neutralize (0–100%)` to eliminate magenta/cyan clipped highlight casts.
 - **High-Performance Pipeline:**
   - Persistent worker thread pool
@@ -36,15 +36,15 @@ All sample renders below (as well as the interface screenshot above) were genera
 | :---: | :---: | :---: | :---: |
 | ![Default](docs/samples/preset_default.jpg) | ![Filmic Soft Knee](docs/samples/preset_filmic_soft_knee.jpg) | ![Highlight Priority (HDR)](docs/samples/preset_highlight_priority.jpg) | ![SNR-Optimal (High ISO)](docs/samples/preset_snr_optimal.jpg) |
 
-### Classic `s7raw` Blend Presets
+### Classic Blend Presets
 
-| s7raw - Easy | s7raw - Simple | s7raw - Type 1 |
+| Easy | Simple | Type 1 |
 | :---: | :---: | :---: |
-| ![s7raw - Easy](docs/samples/preset_s7_easy.jpg) | ![s7raw - Simple](docs/samples/preset_s7_simple.jpg) | ![s7raw - Type 1](docs/samples/preset_s7_type1.jpg) |
+| ![Easy](docs/samples/preset_s7_easy.jpg) | ![Simple](docs/samples/preset_s7_simple.jpg) | ![Type 1](docs/samples/preset_s7_type1.jpg) |
 
-| s7raw - Type 2 | s7raw - Linear | |
+| Type 2 | Linear | |
 | :---: | :---: | :---: |
-| ![s7raw - Type 2](docs/samples/preset_s7_type2.jpg) | ![s7raw - Linear](docs/samples/preset_s7_linear.jpg) | |
+| ![Type 2](docs/samples/preset_s7_type2.jpg) | ![Linear](docs/samples/preset_s7_linear.jpg) | |
 
 ## Building
 

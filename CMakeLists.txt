@@ -4,19 +4,52 @@ project(superccd2dng VERSION 2.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Locate prebuilt FLTK 1.4.2 static libraries
-set(FLTK_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../s7raw/third_party/fltk-1.4.2" CACHE PATH "FLTK 1.4 source directory")
-if(NOT DEFINED FLTK_BUILD_DIR OR FLTK_BUILD_DIR STREQUAL "")
-  if(WIN32)
-    set(FLTK_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../s7raw/third_party/fltk-build-win64" CACHE PATH "FLTK 1.4 build directory")
-  else()
-    set(FLTK_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../s7raw/third_party/fltk-build-linux" CACHE PATH "FLTK 1.4 build directory")
+option(SUPERCCD_FETCH_FLTK "Download and build FLTK 1.4.2 automatically via FetchContent" OFF)
+set(FLTK_BUILD_DIR "" CACHE PATH "Optional path to a prebuilt FLTK 1.4 build/install directory containing FLTKConfig.cmake")
+set(FLTK_SRC_DIR "" CACHE PATH "Optional path to FLTK 1.4 source directory (only needed if bundled jpeg headers are not auto-detected)")
+
+find_package(Threads REQUIRED)
+
+# --- FLTK discovery (FetchContent, explicit FLTK_BUILD_DIR, or system/vcpkg/Homebrew install) ---
+if(SUPERCCD_FETCH_FLTK)
+  include(FetchContent)
+  set(FLTK_BUILD_TEST OFF CACHE BOOL "" FORCE)
+  set(FLTK_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(FLTK_BUILD_FLUID OFF CACHE BOOL "" FORCE)
+  set(FLTK_BUILD_FLTK_OPTIONS OFF CACHE BOOL "" FORCE)
+  set(FLTK_BUILD_GL OFF CACHE BOOL "" FORCE)
+  set(FLTK_USE_SYSTEM_LIBJPEG OFF CACHE BOOL "" FORCE)
+  set(FLTK_USE_SYSTEM_LIBPNG OFF CACHE BOOL "" FORCE)
+  set(FLTK_USE_SYSTEM_ZLIB OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    fltk
+    URL https://github.com/fltk/fltk/releases/download/release-1.4.2/fltk-1.4.2-source.tar.gz
+  )
+  FetchContent_MakeAvailable(fltk)
+  set(_FLTK_JPEG_BUILD_DIR "${fltk_BINARY_DIR}/jpeg")
+  set(_FLTK_JPEG_SRC_DIR "${fltk_SOURCE_DIR}/jpeg")
+elseif(FLTK_BUILD_DIR)
+  find_package(FLTK REQUIRED CONFIG PATHS "${FLTK_BUILD_DIR}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  set(_FLTK_JPEG_BUILD_DIR "${FLTK_BUILD_DIR}/jpeg")
+else()
+  find_package(FLTK QUIET CONFIG)
+  if(NOT FLTK_FOUND)
+    find_package(FLTK QUIET MODULE)
+  endif()
+  if(NOT FLTK_FOUND)
+    message(FATAL_ERROR
+      "FLTK 1.4 not found.\n"
+      "Install FLTK 1.4 via your package manager, or configure with one of:\n"
+      "  -DFLTK_BUILD_DIR=/path/to/fltk-build   (prebuilt FLTK 1.4 directory)\n"
+      "  -DFLTK_DIR=/path/to/FLTKConfig.cmake   (standard CMake package dir)\n"
+      "  -DSUPERCCD_FETCH_FLTK=ON               (auto-download & build FLTK 1.4.2)")
+  endif()
+  if(FLTK_DIR AND EXISTS "${FLTK_DIR}/jpeg")
+    set(_FLTK_JPEG_BUILD_DIR "${FLTK_DIR}/jpeg")
   endif()
 endif()
 
-find_package(FLTK REQUIRED CONFIG PATHS "${FLTK_BUILD_DIR}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-find_package(Threads REQUIRED)
-
+# --- LibRaw discovery ---
 set(LIBRAW_ROOT "" CACHE PATH "Root directory for LibRaw installation")
 find_path(LIBRAW_INCLUDE_DIR NAMES libraw/libraw.h raw/libraw.h
           PATHS ${LIBRAW_ROOT}
@@ -26,11 +59,10 @@ find_library(LIBRAW_LIBRARY NAMES raw_r raw libraw_static rawlibraw libraw
              PATH_SUFFIXES lib lib64 lib/x64 lib64/x64 lib/aarch64-linux-gnu lib/x86_64-linux-gnu)
 
 if(NOT LIBRAW_INCLUDE_DIR OR NOT LIBRAW_LIBRARY)
-  message(FATAL_ERROR "LibRaw not found. Set LIBRAW_ROOT or LIBRAW_INCLUDE_DIR / LIBRAW_LIBRARY.")
+  message(FATAL_ERROR "LibRaw not found. Install libraw-dev or set LIBRAW_ROOT / LIBRAW_INCLUDE_DIR / LIBRAW_LIBRARY.")
 endif()
 
-include_directories(${LIBRAW_INCLUDE_DIR})
-
+# --- LibTIFF discovery ---
 set(TIFF_ROOT "" CACHE PATH "Root directory for LibTIFF installation")
 find_package(TIFF QUIET HINTS ${TIFF_ROOT})
 if(NOT TIFF_FOUND)
@@ -48,12 +80,10 @@ if(NOT TIFF_FOUND)
 endif()
 
 if(NOT TIFF_FOUND)
-  message(FATAL_ERROR "LibTIFF not found. Set TIFF_ROOT or install LibTIFF.")
+  message(FATAL_ERROR "LibTIFF not found. Install libtiff-dev or set TIFF_ROOT.")
 endif()
 
-add_compile_definitions(HAVE_LIBTIFF=1)
-include_directories(${TIFF_INCLUDE_DIRS})
-
+# --- Main executable ---
 set(SOURCES
     src/main.cpp
     src/fltk/SuperCCDFltkApp.cpp
@@ -79,18 +109,48 @@ add_executable(superccd2dng ${EXECUTABLE_TYPE} ${SOURCES})
 
 target_include_directories(superccd2dng PRIVATE
   src
-  "${FLTK_SRC_DIR}/jpeg"
-  "${FLTK_BUILD_DIR}/jpeg"
+  ${LIBRAW_INCLUDE_DIR}
+  ${TIFF_INCLUDE_DIRS}
 )
 target_compile_definitions(superccd2dng PRIVATE
   APP_VERSION_STRING="${PROJECT_VERSION}"
-  HAVE_FLTK_JPEG=1
+  HAVE_LIBTIFF=1
 )
 
+# Link FLTK (modern FLTK 1.4 targets or legacy FindFLTK variables)
+if(TARGET fltk::fltk)
+  target_link_libraries(superccd2dng PRIVATE fltk::fltk)
+  if(TARGET fltk::images)
+    target_link_libraries(superccd2dng PRIVATE fltk::images)
+  endif()
+else()
+  target_include_directories(superccd2dng PRIVATE ${FLTK_INCLUDE_DIRS})
+  target_link_libraries(superccd2dng PRIVATE ${FLTK_LIBRARIES})
+endif()
+
+# JPEG support: prefer FLTK's bundled static fltk::jpeg when available, else system libjpeg
+if(TARGET fltk::jpeg)
+  target_link_libraries(superccd2dng PRIVATE fltk::jpeg)
+  target_compile_definitions(superccd2dng PRIVATE HAVE_FLTK_JPEG=1)
+  if(_FLTK_JPEG_BUILD_DIR AND EXISTS "${_FLTK_JPEG_BUILD_DIR}")
+    target_include_directories(superccd2dng PRIVATE "${_FLTK_JPEG_BUILD_DIR}")
+  endif()
+  if(_FLTK_JPEG_SRC_DIR AND EXISTS "${_FLTK_JPEG_SRC_DIR}")
+    target_include_directories(superccd2dng PRIVATE "${_FLTK_JPEG_SRC_DIR}")
+  elseif(FLTK_SRC_DIR AND EXISTS "${FLTK_SRC_DIR}/jpeg")
+    target_include_directories(superccd2dng PRIVATE "${FLTK_SRC_DIR}/jpeg")
+  endif()
+else()
+  find_package(JPEG QUIET)
+  if(JPEG_FOUND)
+    target_link_libraries(superccd2dng PRIVATE JPEG::JPEG)
+    target_compile_definitions(superccd2dng PRIVATE HAVE_FLTK_JPEG=1)
+  else()
+    message(WARNING "Neither fltk::jpeg nor system libjpeg found; JPEG export will be disabled.")
+  endif()
+endif()
+
 target_link_libraries(superccd2dng PRIVATE
-  fltk::fltk
-  fltk::images
-  fltk::jpeg
   Threads::Threads
   ${LIBRAW_LIBRARY}
   ${TIFF_LIBRARIES}
@@ -110,6 +170,7 @@ else()
   target_compile_options(superccd2dng PRIVATE -Wall -Wextra -Wpedantic "$<$<CONFIG:Release>:-O3>")
 endif()
 
+# --- Unit Tests ---
 include(CTest)
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
   add_executable(cfa_plane_alignment_test
@@ -133,7 +194,9 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     src/DngWriter.cpp
     src/SuperCCDNativeLayout.cpp
   )
-  target_include_directories(native_superccd_dng_roundtrip_test PRIVATE src)
+  target_include_directories(native_superccd_dng_roundtrip_test PRIVATE
+    src ${LIBRAW_INCLUDE_DIR} ${TIFF_INCLUDE_DIRS})
+  target_compile_definitions(native_superccd_dng_roundtrip_test PRIVATE HAVE_LIBTIFF=1)
   target_link_libraries(native_superccd_dng_roundtrip_test PRIVATE
     Threads::Threads ${LIBRAW_LIBRARY} ${TIFF_LIBRARIES})
   add_test(NAME native_superccd_dng_roundtrip_test COMMAND native_superccd_dng_roundtrip_test)
@@ -149,7 +212,7 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     src/tests/AmazeDemosaicTest.cpp
     src/AmazeDemosaic.cpp
   )
-  target_include_directories(amaze_demosaic_test PRIVATE src)
+  target_include_directories(amaze_demosaic_test PRIVATE src ${LIBRAW_INCLUDE_DIR})
   target_link_libraries(amaze_demosaic_test PRIVATE Threads::Threads ${LIBRAW_LIBRARY})
   add_test(NAME amaze_demosaic_test COMMAND amaze_demosaic_test)
 

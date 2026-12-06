@@ -50,17 +50,20 @@ All sample renders below (as well as the interface screenshot above) were genera
 
 ### Dependencies
 - CMake 3.16+, C++17 compiler
-- FLTK 1.4.2 (static build)
-- LibRaw (`libraw_r`)
-- LibTIFF (`libtiff`)
+- FLTK 1.4 (system install, prebuilt `-DFLTK_BUILD_DIR=...`, or auto-fetched with `-DSUPERCCD_FETCH_FLTK=ON`)
+- LibRaw (`libraw-dev`)
+- LibTIFF (`libtiff-dev`)
+- libjpeg (`libjpeg-dev`, only needed if your FLTK build does not bundle `fltk::jpeg`)
 
 ### Linux
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DFLTK_SRC_DIR=/path/to/fltk-1.4.2 \
-  -DFLTK_BUILD_DIR=/path/to/fltk-build-linux
+# Using system-installed FLTK 1.4 (or add -DSUPERCCD_FETCH_FLTK=ON to auto-download FLTK 1.4.2):
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
+
+# Or pointing at a prebuilt FLTK 1.4 directory:
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFLTK_BUILD_DIR=/path/to/fltk-build
 ```
 
 ### Windows x64 (MinGW-w64 Static Cross-Build)
@@ -68,7 +71,6 @@ ctest --test-dir build --output-on-failure
 cmake -S . -B build-win64 \
   -DCMAKE_TOOLCHAIN_FILE=/path/to/toolchain-mingw64.cmake \
   -DCMAKE_BUILD_TYPE=Release \
-  -DFLTK_SRC_DIR=/path/to/fltk-1.4.2 \
   -DFLTK_BUILD_DIR=/path/to/fltk-build-win64 \
   -DLIBRAW_ROOT=/path/to/win64-sysroot \
   -DTIFF_ROOT=/path/to/win64-sysroot \

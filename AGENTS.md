@@ -62,22 +62,22 @@
 
 ### Linux (Native Build + All 6 Unit Tests)
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+# System FLTK 1.4, or -DSUPERCCD_FETCH_FLTK=ON, or explicit -DFLTK_BUILD_DIR=...:
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFLTK_BUILD_DIR=/path/to/fltk-build-linux
 cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
 
 ### Windows x64 (Static Single-File Cross-Build)
-Default local dependency layout on the dev machine:
-- FLTK 1.4.2 source & prebuilt static dirs: `../s7raw/third_party/{fltk-1.4.2,fltk-build-linux,fltk-build-win64}` (override via `-DFLTK_SRC_DIR=... -DFLTK_BUILD_DIR=...` if relocated).
-- MinGW toolchain & static LibRaw/LibTIFF sysroot: `../win64-deps/toolchain-mingw64.cmake` and `../win64-deps/sysroot`.
+Pass your MinGW-w64 toolchain, prebuilt static FLTK 1.4 build dir, and static LibRaw/LibTIFF sysroot via CMake variables (no paths are hardcoded in `CMakeLists.txt`):
 
 ```bash
 cmake -S . -B build-win64 \
-  -DCMAKE_TOOLCHAIN_FILE=../win64-deps/toolchain-mingw64.cmake \
+  -DCMAKE_TOOLCHAIN_FILE=/path/to/toolchain-mingw64.cmake \
   -DCMAKE_BUILD_TYPE=Release \
-  -DLIBRAW_ROOT=../win64-deps/sysroot \
-  -DTIFF_ROOT=../win64-deps/sysroot \
+  -DFLTK_BUILD_DIR=/path/to/fltk-build-win64 \
+  -DLIBRAW_ROOT=/path/to/win64-sysroot \
+  -DTIFF_ROOT=/path/to/win64-sysroot \
   -DCMAKE_CXX_FLAGS=-DLIBRAW_NODLL \
   -DBUILD_TESTING=OFF
 cmake --build build-win64 -j$(nproc)

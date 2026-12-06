@@ -313,25 +313,39 @@ public:
         }
 
         const int px = X + 2, py = Y + 2, pw = W - 4, ph = H - 4;
-        auto drawSeries = [&](const std::array<uint32_t, 256> &bins, Fl_Color col) {
-            fl_color(col);
-            for (int bx = 0; bx < pw; ++bx) {
-                const int b0 = (bx * 256) / pw;
-                const int b1 = std::max(b0 + 1, ((bx + 1) * 256) / pw);
-                uint32_t v = 0;
-                for (int k = b0; k < b1 && k < 256; ++k) v = std::max(v, bins[k]);
-                const float norm = std::min(1.0f, static_cast<float>(v) / static_cast<float>(peak));
-                const int bh = static_cast<int>(norm * ph);
-                if (bh > 0) {
-                    fl_line(px + bx, py + ph - 1, px + bx, py + ph - bh);
-                }
-            }
+        auto binHeight = [&](const std::array<uint32_t, 256> &bins, int bx) -> int {
+            const int b0 = (bx * 256) / pw;
+            const int b1 = std::max(b0 + 1, ((bx + 1) * 256) / pw);
+            uint32_t v = 0;
+            for (int k = b0; k < b1 && k < 256; ++k) v = std::max(v, bins[k]);
+            const float norm = std::min(1.0f, static_cast<float>(v) / static_cast<float>(peak));
+            return static_cast<int>(norm * (ph - 2));
         };
 
-        drawSeries(m_l, fl_rgb_color(75, 78, 86));
-        drawSeries(m_r, fl_rgb_color(210, 75, 75));
-        drawSeries(m_g, fl_rgb_color(75, 195, 95));
-        drawSeries(m_b, fl_rgb_color(80, 140, 235));
+        // Filled luminance background
+        fl_color(fl_rgb_color(68, 72, 82));
+        for (int bx = 0; bx < pw; ++bx) {
+            const int bh = binHeight(m_l, bx);
+            if (bh > 0) {
+                fl_line(px + bx, py + ph - 1, px + bx, py + ph - 1 - bh);
+            }
+        }
+
+        // Crisp R, G, B curves on top so all three channels remain visible together
+        auto drawCurve = [&](const std::array<uint32_t, 256> &bins, Fl_Color col) {
+            fl_color(col);
+            int prevY = py + ph - 1 - binHeight(bins, 0);
+            for (int bx = 1; bx < pw; ++bx) {
+                const int curY = py + ph - 1 - binHeight(bins, bx);
+                fl_line(px + bx - 1, prevY, px + bx, curY);
+                prevY = curY;
+            }
+        };
+        fl_line_style(FL_SOLID, 2);
+        drawCurve(m_r, fl_rgb_color(235, 85, 85));
+        drawCurve(m_g, fl_rgb_color(85, 215, 110));
+        drawCurve(m_b, fl_rgb_color(95, 160, 250));
+        fl_line_style(0);
     }
 
 private:
@@ -1985,6 +1999,10 @@ int runSuperCcdFltkApp(int argc, char *argv[], const std::string &initialFile)
         };
         app.canvas->onViewportRendered = [&app](const RgbImage8 &tile) {
             app.histogram->computeFromRgb24(tile);
+            // Defer redraw onto the event loop because onViewportRendered runs inside canvas::draw()
+            Fl::add_timeout(0.0, [](void *ud) {
+                static_cast<Fl_Widget *>(ud)->redraw();
+            }, app.histogram);
         };
         app.canvas->onWhiteBalanceSample = [&app](int sx, int sy, int sw, int sh) {
             if (!app.activeScene) return;
@@ -2481,7 +2499,9 @@ int runSuperCcdFltkApp(int argc, char *argv[], const std::string &initialFile)
         if (!app.files.empty()) app.selectFileIndex(0);
     }
 
-    app.win->show(argc, argv);
+    (void)argc;
+    (void)argv;
+    app.win->show();
     const int rc = Fl::run();
     app.flushPendingSettingsSave();
     return rc;

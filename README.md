@@ -16,9 +16,35 @@ Forked from [anibarro/superccd](https://github.com/anibarro/superccd), rewritten
   - Persistent worker thread pool
   - Direct cache-tiled AMaZE demosaicing with empty-tile skipping
   - Vectorized 8×8 DCT luminance & chroma noise reduction
-  - Cached viewport tile rendering with pan/zoom, spot WB picker, and live RGB histogram
+  - Cached viewport tile rendering with pan/zoom, spot WB picker, EXIF readout, and live RGB histogram
   - Non-blocking background preview decoding and per-folder `.superccd_settings.json` persistence
 - **Direct Image Export:** Save developed previews as JPEG or 16-bit TIFF.
+
+## Preset & Channel Comparison Samples
+
+All sample renders below (as well as the interface screenshot above) were generated directly from the **Fujifilm FinePix S5 Pro** RAW test file [`RAW_FUJI_S5PRO_V106.RAF`](http://www.rawsamples.ch/raws/fuji/s5pro/RAW_FUJI_S5PRO_V106.RAF) (`17 mm, f/2.8, 1/1500 s, ISO 100`), sourced from **[rawsamples.ch](http://www.rawsamples.ch/)** (`http://www.rawsamples.ch/raws/fuji/s5pro/RAW_FUJI_S5PRO_V106.RAF`). All samples use default Develop settings (As-Shot WB, 0 EV, Highlight Recovery 92%/60%, Luma/Chroma NR 50%).
+
+### Sensor Channels & Auto Blend
+
+| S Channel Only (Primary) | R Channel Only (Highlights) | Auto Blend (`Smooth Curve`, 0.2% clipped, +0.4 EV R) |
+| :---: | :---: | :---: |
+| ![S Channel Only](docs/samples/s_only.jpg) | ![R Channel Only](docs/samples/r_only.jpg) | ![Auto Blend](docs/samples/auto_blend.jpg) |
+
+### Calibrated SuperCCD SR Presets
+
+| Default (`Smooth Curve`) | Filmic Soft Knee | Highlight Priority (HDR) | SNR-Optimal (High ISO) |
+| :---: | :---: | :---: | :---: |
+| ![Default](docs/samples/preset_default.jpg) | ![Filmic Soft Knee](docs/samples/preset_filmic_soft_knee.jpg) | ![Highlight Priority (HDR)](docs/samples/preset_highlight_priority.jpg) | ![SNR-Optimal (High ISO)](docs/samples/preset_snr_optimal.jpg) |
+
+### Classic `s7raw` Blend Presets
+
+| s7raw - Easy | s7raw - Simple | s7raw - Type 1 |
+| :---: | :---: | :---: |
+| ![s7raw - Easy](docs/samples/preset_s7_easy.jpg) | ![s7raw - Simple](docs/samples/preset_s7_simple.jpg) | ![s7raw - Type 1](docs/samples/preset_s7_type1.jpg) |
+
+| s7raw - Type 2 | s7raw - Linear | |
+| :---: | :---: | :---: |
+| ![s7raw - Type 2](docs/samples/preset_s7_type2.jpg) | ![s7raw - Linear](docs/samples/preset_s7_linear.jpg) | |
 
 ## Building
 
@@ -66,4 +92,5 @@ Run `superccd2dng --help` for the full list of CLI flags.
 
 ## License & Attribution
 
-See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Software license and third-party notices: [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Sample RAW file [`RAW_FUJI_S5PRO_V106.RAF`](http://www.rawsamples.ch/raws/fuji/s5pro/RAW_FUJI_S5PRO_V106.RAF) used for documentation previews courtesy of [rawsamples.ch](http://www.rawsamples.ch/).
